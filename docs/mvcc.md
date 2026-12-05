@@ -8,7 +8,7 @@ V3 introduced the durable commit-version watermark needed to prevent version rol
 
 `CommitVersion` is a distinct public type from document, collection, index, and transaction IDs. For V3/V4, its positive numeric value is the transaction ID of the last successfully committed transaction. The transaction ID is assigned provisionally at begin, becomes a commit version only after the commit marker has been synchronized, and is reused after rollback or recovery of an incomplete transaction. No wall-clock time participates in version ordering. The version-watermark record preserves the next commit version when a compacted copy rewrites the log.
 
-An empty V3/V4 database begins at version zero. A committed transaction advances the version by one. Standalone index-definition records do not change the document snapshot. Reaching the integer limit prevents another transaction before any bytes are appended.
+An empty V3/V4/V5 database begins at version zero. A committed transaction advances the version by one. Standalone index-definition records do not change the document snapshot. Reaching the integer limit prevents another transaction before any bytes are appended.
 
 ## Visibility and lifecycle
 

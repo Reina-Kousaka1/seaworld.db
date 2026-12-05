@@ -17,9 +17,9 @@ use crate::{
     btree::{self, TreeKey},
     codec::{self, Cursor},
     format::{
-        self, FORMAT_VERSION, HEADER_SIZE, MAX_RECORD_SIZE, MIN_RECORD_SIZE, MVCC_FORMAT_VERSION,
-        PERSISTENT_INDEX_FORMAT_VERSION, RECORD_MAGIC, RECORD_PREFIX_SIZE,
-        TRANSACTION_FORMAT_VERSION,
+        self, COLLECTION_SCHEMA_FORMAT_VERSION, FORMAT_VERSION, HEADER_SIZE, MAX_RECORD_SIZE,
+        MIN_RECORD_SIZE, MVCC_FORMAT_VERSION, PERSISTENT_INDEX_FORMAT_VERSION, RECORD_MAGIC,
+        RECORD_PREFIX_SIZE, TRANSACTION_FORMAT_VERSION,
     },
     index::{IndexValue, MAX_INDEXES, SecondaryIndex},
     mvcc::{CommitVersion, MvccStore, Snapshot},
@@ -138,6 +138,7 @@ pub struct IndexInfo {
 struct CollectionState {
     id: i64,
     documents: BTreeMap<i64, Document>,
+    schema: Option<crate::CollectionSchema>,
 }
 
 /// Embedded database handle backed by a versioned SeaWorld append-only file.
@@ -174,6 +175,11 @@ pub struct Database {
 impl Database {
     /// Creates a new database file and never overwrites an existing path.
     pub fn create(path: impl AsRef<Path>) -> Result<Self> {
+        Self::create_with_version(path.as_ref(), COLLECTION_SCHEMA_FORMAT_VERSION)
+    }
+
+    /// Creates an explicit V4 database for compatibility tooling.
+    pub fn create_v4(path: impl AsRef<Path>) -> Result<Self> {
         Self::create_with_version(path.as_ref(), PERSISTENT_INDEX_FORMAT_VERSION)
     }
 
@@ -231,7 +237,11 @@ impl Database {
         let path = absolute_path(path.as_ref())?;
         let writer_lock = acquire_writer_lock(&path)?;
         let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
-        file.lock()?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(Error::Locked),
+            Err(TryLockError::Error(error)) => return Err(Error::Io(error)),
+        }
         let file_size = file.metadata()?.len();
         if file_size > MAX_DATABASE_BYTES {
             return Err(Error::Format(
@@ -814,10 +824,10 @@ impl Database {
         crate::sql::execute(self, statement, parameters)
     }
 
-    /// Writes a consistent V4 compacted backup and never replaces an existing destination.
+    /// Writes a consistent, schema-preserving V5 backup without replacing a destination.
     pub fn backup(&self, target: impl AsRef<Path>) -> Result<()> {
         self.check_integrity()?;
-        self.write_v4_compacted_copy(target)
+        self.write_v5_compacted_copy(target)
     }
 
     /// Validates a backup through a fixed read-only view without repairing it.
@@ -828,11 +838,11 @@ impl Database {
         Ok(report)
     }
 
-    /// Validates a backup read-only and restores it to a new V4 file without overwriting.
+    /// Validates a backup read-only and restores it to a new V5 file without overwriting.
     pub fn restore_backup(source: impl AsRef<Path>, target: impl AsRef<Path>) -> Result<()> {
         let source = Self::open_reader(source)?;
         source.check_integrity()?;
-        source.write_v4_compacted_copy(target)
+        source.write_v5_compacted_copy(target)
     }
 
     /// Persists a new collection and returns its database-local identifier.
@@ -868,12 +878,49 @@ impl Database {
             CollectionState {
                 id: collection_id,
                 documents: BTreeMap::new(),
+                schema: None,
             },
         );
         self.collection_names_by_id
             .insert(collection_id, name.to_owned());
         self.next_collection_id = collection_id.checked_add(1).unwrap_or(0);
         Ok(CollectionId(collection_id))
+    }
+
+    /// Returns the current immutable schema for a collection, if one is set.
+    pub fn collection_schema(&self, name: &str) -> Result<Option<&crate::CollectionSchema>> {
+        Ok(self.collection(name)?.schema.as_ref())
+    }
+
+    /// Creates a collection and attaches its initial schema in one V5 commit.
+    pub fn create_collection_with_schema(
+        &mut self,
+        name: &str,
+        schema: crate::CollectionSchema,
+    ) -> Result<CollectionId> {
+        let mut transaction = self.begin_transaction()?;
+        let id = transaction.create_collection(name)?;
+        transaction.set_collection_schema(name, schema)?;
+        transaction.commit()?;
+        Ok(id)
+    }
+
+    /// Publishes a new schema version in a transaction after validating its
+    /// complete projected collection state before the WAL commit is appended.
+    pub fn set_collection_schema(
+        &mut self,
+        name: &str,
+        schema: crate::CollectionSchema,
+    ) -> Result<()> {
+        self.check_writable()?;
+        if self.format_version >= COLLECTION_SCHEMA_FORMAT_VERSION
+            && self.collection(name)?.schema.as_ref() == Some(&schema)
+        {
+            return Ok(());
+        }
+        let mut transaction = self.begin_transaction()?;
+        transaction.set_collection_schema(name, schema)?;
+        transaction.commit()
     }
 
     /// Inserts a document and assigns the next positive database-local ID.
@@ -1719,11 +1766,11 @@ impl Database {
         let unlock_result = self.file.unlock();
         if let Err(error) = write_result {
             self.write_failed = true;
-            return Err(Error::Io(error));
+            return Err(Error::OutcomeUnknown(Box::new(Error::Io(error))));
         }
         if let Err(error) = unlock_result {
             self.write_failed = true;
-            return Err(Error::Io(error));
+            return Err(Error::OutcomeUnknown(Box::new(Error::Io(error))));
         }
         self.next_sequence = next_sequence;
         Ok(index_batch)
@@ -1917,6 +1964,7 @@ impl Database {
                 CollectionState {
                     id,
                     documents: BTreeMap::new(),
+                    schema: None,
                 },
             );
             self.collection_names_by_id.insert(id, name);
@@ -1946,6 +1994,24 @@ impl Database {
                     .insert(document_id, document.clone());
                 self.primary_id_index
                     .insert(document_id, entry.collection_id);
+            }
+        }
+        for operation in operations {
+            if let StagedOperation::CollectionSchema {
+                collection_id,
+                schema,
+            } = operation
+            {
+                let name = self
+                    .collection_names_by_id
+                    .get(collection_id)
+                    .ok_or_else(|| Error::Integrity("schema names an unknown collection".into()))?
+                    .clone();
+                let collection = self
+                    .collections
+                    .get_mut(&name)
+                    .ok_or_else(|| Error::Integrity("schema collection is missing".into()))?;
+                collection.schema = Some(schema.clone());
             }
         }
         self.document_count = new_document_count;
@@ -2078,6 +2144,9 @@ impl Database {
     /// database unchanged.
     pub fn write_compacted_copy(&self, target: impl AsRef<Path>) -> Result<()> {
         self.check_usable()?;
+        if self.format_version >= COLLECTION_SCHEMA_FORMAT_VERSION {
+            return self.write_v5_compacted_copy(target);
+        }
         if self.format_version == PERSISTENT_INDEX_FORMAT_VERSION {
             return self.write_v4_compacted_copy(target);
         }
@@ -2214,6 +2283,15 @@ impl Database {
         self.write_transactional_compacted_copy(target, PERSISTENT_INDEX_FORMAT_VERSION)
     }
 
+    /// Writes a V5 snapshot preserving durable collection schemas.
+    /// Active snapshots must be released before compaction can proceed.
+    pub fn write_v5_compacted_copy(&self, target: impl AsRef<Path>) -> Result<()> {
+        if self.mvcc.has_active_snapshots()? {
+            return Err(Error::ActiveSnapshots);
+        }
+        self.write_transactional_compacted_copy(target, COLLECTION_SCHEMA_FORMAT_VERSION)
+    }
+
     fn write_transactional_compacted_copy(
         &self,
         target: impl AsRef<Path>,
@@ -2257,15 +2335,12 @@ impl Database {
                         "collection IDs are not contiguous during V2 compaction".into(),
                     ));
                 }
-                let documents = &self
-                    .collections
-                    .get(name)
-                    .ok_or_else(|| {
-                        Error::Integrity(
-                            "collection ID map is inconsistent during V2 compaction".into(),
-                        )
-                    })?
-                    .documents;
+                let source_collection = self.collections.get(name).ok_or_else(|| {
+                    Error::Integrity(
+                        "collection ID map is inconsistent during V2 compaction".into(),
+                    )
+                })?;
+                let documents = &source_collection.documents;
                 let mut iterator = documents.iter().peekable();
                 while iterator.peek().is_some() {
                     let mut transaction = copy.begin_transaction()?;
@@ -2299,6 +2374,11 @@ impl Database {
                         operation_bytes += encoded_length;
                     }
                     transaction.commit()?;
+                }
+                if target_version >= COLLECTION_SCHEMA_FORMAT_VERSION {
+                    if let Some(schema) = &source_collection.schema {
+                        copy.set_collection_schema(name, schema.clone())?;
+                    }
                 }
             }
 
@@ -2600,7 +2680,15 @@ impl Database {
                 RecordType::CollectionCreate
                 | RecordType::DocumentInsert
                 | RecordType::DocumentUpdate
-                | RecordType::DocumentDelete => {
+                | RecordType::DocumentDelete
+                | RecordType::CollectionSchema => {
+                    if record_type == RecordType::CollectionSchema
+                        && self.format_version < COLLECTION_SCHEMA_FORMAT_VERSION
+                    {
+                        return Err(Error::Format(
+                            "collection schemas require format version 5".into(),
+                        ));
+                    }
                     let transaction = pending.as_mut().ok_or_else(|| {
                         Error::Integrity("V2 mutation is outside a transaction".into())
                     })?;
@@ -2824,6 +2912,12 @@ impl Database {
                             ))
                         }
                     }),
+                StagedOperation::CollectionSchema {
+                    collection_id,
+                    schema,
+                } => transaction
+                    .collection_name(*collection_id)
+                    .and_then(|name| transaction.set_collection_schema(&name, schema.clone())),
             };
             result.map_err(|error| {
                 Error::Integrity(format!("invalid committed transaction: {error}"))
@@ -3096,6 +3190,7 @@ impl Database {
                     CollectionState {
                         id: collection_id,
                         documents: BTreeMap::new(),
+                        schema: None,
                     },
                 );
                 self.collection_names_by_id.insert(collection_id, name);
@@ -3173,7 +3268,8 @@ impl Database {
             | RecordType::IndexPage
             | RecordType::IndexRoot
             | RecordType::DocumentIdWatermark
-            | RecordType::VersionWatermark => {
+            | RecordType::VersionWatermark
+            | RecordType::CollectionSchema => {
                 return Err(Error::Format(
                     "version 2 record type cannot appear in a version 1 database".into(),
                 ));
@@ -3258,11 +3354,11 @@ impl Database {
         let unlock_result = self.file.unlock();
         if let Err(error) = write_result {
             self.write_failed = true;
-            return Err(Error::Io(error));
+            return Err(Error::OutcomeUnknown(Box::new(Error::Io(error))));
         }
         if let Err(error) = unlock_result {
             self.write_failed = true;
-            return Err(Error::Io(error));
+            return Err(Error::OutcomeUnknown(Box::new(Error::Io(error))));
         }
         self.next_sequence = sequence;
         Ok(())
@@ -3313,9 +3409,9 @@ impl Database {
 
     fn check_usable(&self) -> Result<()> {
         if self.write_failed {
-            return Err(Error::Io(std::io::Error::other(
-                "a prior append failed; close and reopen the database",
-            )));
+            return Err(Error::OutcomeUnknown(Box::new(Error::Io(
+                std::io::Error::other("a prior append failed; close and reopen the database"),
+            ))));
         }
         Ok(())
     }
@@ -3336,6 +3432,7 @@ pub struct Transaction<'database> {
     operations: Vec<StagedOperation>,
     overlay: HashMap<i64, OverlayDocument>,
     new_collections: HashMap<String, i64>,
+    schema_overlay: HashMap<i64, crate::CollectionSchema>,
     next_collection_id: i64,
     next_document_id: i64,
     document_ids_exhausted: bool,
@@ -3398,6 +3495,10 @@ enum StagedOperation {
         collection_id: i64,
         id: DocumentId,
     },
+    CollectionSchema {
+        collection_id: i64,
+        schema: crate::CollectionSchema,
+    },
 }
 
 impl StagedOperation {
@@ -3407,6 +3508,7 @@ impl StagedOperation {
             Self::DocumentInsert { .. } => RecordType::DocumentInsert,
             Self::DocumentUpdate { .. } => RecordType::DocumentUpdate,
             Self::DocumentDelete { .. } => RecordType::DocumentDelete,
+            Self::CollectionSchema { .. } => RecordType::CollectionSchema,
         }
     }
 
@@ -3427,6 +3529,19 @@ impl StagedOperation {
                 let mut payload = Vec::with_capacity(16);
                 payload.extend_from_slice(&collection_id.to_be_bytes());
                 payload.extend_from_slice(&id.value().to_be_bytes());
+                Ok(payload)
+            }
+            Self::CollectionSchema {
+                collection_id,
+                schema,
+            } => {
+                let schema_bytes = schema.encode()?;
+                let schema_length = i32::try_from(schema_bytes.len())
+                    .map_err(|_| Error::Limit("schema record is too large".into()))?;
+                let mut payload = Vec::with_capacity(12 + schema_bytes.len());
+                payload.extend_from_slice(&collection_id.to_be_bytes());
+                payload.extend_from_slice(&schema_length.to_be_bytes());
+                payload.extend_from_slice(&schema_bytes);
                 Ok(payload)
             }
         }
@@ -3479,6 +3594,23 @@ fn decode_staged_operation(record_type: RecordType, payload: &[u8]) -> Result<St
                 id: DocumentId(id),
             })
         }
+        RecordType::CollectionSchema => {
+            let collection_id = input.i64("schema collection identifier")?;
+            let schema_length = input.i32("schema definition length")?;
+            if collection_id <= 0
+                || schema_length < 0
+                || schema_length as usize > crate::MAX_SCHEMA_BYTES
+            {
+                return Err(Error::Integrity("schema record bounds are invalid".into()));
+            }
+            let schema_bytes = input.bytes_exact(schema_length as usize, "schema definition")?;
+            input.finish("schema record")?;
+            let schema = crate::CollectionSchema::decode(schema_bytes)?;
+            Ok(StagedOperation::CollectionSchema {
+                collection_id,
+                schema,
+            })
+        }
         RecordType::TransactionBegin
         | RecordType::TransactionCommit
         | RecordType::IndexCreate
@@ -3507,6 +3639,7 @@ impl<'database> Transaction<'database> {
             operations: Vec::new(),
             overlay: HashMap::new(),
             new_collections: HashMap::new(),
+            schema_overlay: HashMap::new(),
             operation_bytes: 0,
             successful_compare_and_sets: Vec::new(),
         }
@@ -3550,6 +3683,51 @@ impl<'database> Transaction<'database> {
         Ok(CollectionId(id))
     }
 
+    /// Stages a monotonically versioned collection schema.
+    ///
+    /// The schema and document changes share one WAL commit. The final
+    /// projected collection is validated before any transaction bytes are
+    /// appended. Stage the new schema before document edits that intentionally
+    /// violate the previous definition.
+    pub fn set_collection_schema(
+        &mut self,
+        collection_name: &str,
+        schema: crate::CollectionSchema,
+    ) -> Result<()> {
+        self.database.check_usable()?;
+        if self.database.format_version < COLLECTION_SCHEMA_FORMAT_VERSION {
+            return Err(Error::UpgradeRequired(
+                "collection schemas require a V5 database; write an explicit V5 copy first".into(),
+            ));
+        }
+        let collection_id = self.collection_id(collection_name)?;
+        let previous = self.schema_overlay.get(&collection_id).or_else(|| {
+            self.database
+                .collections
+                .get(collection_name)
+                .and_then(|collection| collection.schema.as_ref())
+        });
+        if let Some(previous) = previous {
+            if schema.version() == previous.version() && schema == *previous {
+                return Ok(());
+            }
+            if schema.version() <= previous.version() {
+                return Err(Error::ConstraintViolation(
+                    "collection schema versions must increase monotonically".into(),
+                ));
+            }
+        }
+
+        let operation = StagedOperation::CollectionSchema {
+            collection_id,
+            schema: schema.clone(),
+        };
+        self.push_operation(&operation)?;
+        self.schema_overlay.insert(collection_id, schema);
+        self.operations.push(operation);
+        Ok(())
+    }
+
     /// Inserts a document and returns a provisional ID, valid if commit succeeds.
     pub fn insert(&mut self, collection_name: &str, document: Document) -> Result<DocumentId> {
         self.database.check_usable()?;
@@ -3578,6 +3756,7 @@ impl<'database> Transaction<'database> {
         if self.projected_document_count() >= MAX_DOCUMENTS {
             return Err(Error::Limit("active document count reached 100,000".into()));
         }
+        self.validate_collection_schema(collection_id, &document)?;
         self.validate_index_values(collection_id, &document)?;
         self.check_unique_values(collection_id, id, &document)?;
         let operation = StagedOperation::DocumentInsert {
@@ -3613,6 +3792,7 @@ impl<'database> Transaction<'database> {
         {
             return Ok(false);
         }
+        self.validate_collection_schema(collection_id, &document)?;
         self.validate_index_values(collection_id, &document)?;
         self.check_unique_values(collection_id, id, &document)?;
         let operation = StagedOperation::DocumentUpdate {
@@ -3724,6 +3904,7 @@ impl<'database> Transaction<'database> {
 
     /// Makes all staged mutations visible after one commit marker and file sync.
     pub fn commit(self) -> Result<()> {
+        self.validate_staged_schemas()?;
         let index_batch =
             self.database
                 .commit_transaction(self.id, &self.operations, &self.overlay)?;
@@ -3763,14 +3944,13 @@ impl<'database> Transaction<'database> {
         });
         if result.is_err() {
             database.write_failed = true;
+            return Err(Error::OutcomeUnknown(Box::new(result.unwrap_err())));
         }
-        if result.is_ok() {
-            let mut observer = database.optimization_observer.borrow_mut();
-            for (collection, _) in successful_compare_and_sets {
-                observer.record_committed_compare_and_set(collection);
-            }
+        let mut observer = database.optimization_observer.borrow_mut();
+        for collection in successful_compare_and_sets {
+            observer.record_committed_compare_and_set(collection);
         }
-        result
+        Ok(())
     }
 
     fn push_operation(&mut self, operation: &StagedOperation) -> Result<()> {
@@ -3809,6 +3989,48 @@ impl<'database> Transaction<'database> {
             .copied()
             .or_else(|| self.database.collections.get(name).map(|state| state.id))
             .ok_or_else(|| Error::NotFound(format!("collection {name:?}")))
+    }
+
+    fn validate_collection_schema(&self, collection_id: i64, document: &Document) -> Result<()> {
+        if self.database.format_version < COLLECTION_SCHEMA_FORMAT_VERSION {
+            return Ok(());
+        }
+        if let Some(schema) = self.schema_overlay.get(&collection_id).or_else(|| {
+            self.collection_name(collection_id)
+                .ok()
+                .and_then(|name| self.database.collections.get(&name))
+                .and_then(|collection| collection.schema.as_ref())
+        }) {
+            schema.validate(document)?;
+        }
+        Ok(())
+    }
+
+    fn validate_staged_schemas(&self) -> Result<()> {
+        for (collection_id, schema) in &self.schema_overlay {
+            let collection_name = self.collection_name(*collection_id)?;
+            if let Some(collection) = self.database.collections.get(&collection_name) {
+                for (document_id, current) in &collection.documents {
+                    match self.overlay.get(document_id) {
+                        Some(staged) if staged.collection_id == *collection_id => {
+                            if let Some(document) = &staged.document {
+                                schema.validate(document)?;
+                            }
+                        }
+                        Some(_) => {}
+                        None => schema.validate(current)?,
+                    }
+                }
+            }
+            for staged in self.overlay.values() {
+                if staged.collection_id == *collection_id {
+                    if let Some(document) = &staged.document {
+                        schema.validate(document)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn collection_name(&self, id: i64) -> Result<String> {
@@ -3942,6 +4164,7 @@ enum RecordType {
     VersionWatermark,
     IndexPage,
     IndexRoot,
+    CollectionSchema,
 }
 
 fn equality_terms(filter: &Filter) -> Vec<(&FieldPath, &Value)> {
@@ -4035,6 +4258,7 @@ impl RecordType {
             Self::VersionWatermark => 9,
             Self::IndexPage => 10,
             Self::IndexRoot => 11,
+            Self::CollectionSchema => 12,
         }
     }
 
@@ -4051,6 +4275,7 @@ impl RecordType {
             9 => Ok(Self::VersionWatermark),
             10 => Ok(Self::IndexPage),
             11 => Ok(Self::IndexRoot),
+            12 => Ok(Self::CollectionSchema),
             _ => Err(Error::Format(format!("unknown record type {code}"))),
         }
     }
@@ -4422,6 +4647,21 @@ mod tests {
         assert!(validate_collection_name("../users").is_err());
         assert!(validate_collection_name("üser").is_err());
         assert!(validate_collection_name(&"a".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn poisoned_writer_reports_unknown_prior_write_outcome() {
+        let path = observation_test_path();
+        let mut database = Database::create(&path).unwrap();
+        database.write_failed = true;
+        let error = database.check_usable().unwrap_err();
+        assert!(matches!(&error, Error::OutcomeUnknown(_)));
+        assert_eq!(error.code(), crate::ErrorCode::OutcomeUnknown);
+        assert!(error.to_string().contains("do not retry blindly"));
+        database.write_failed = false;
+        database.close().unwrap();
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(format!("{}.writer.lock", path.display()));
     }
 
     #[test]

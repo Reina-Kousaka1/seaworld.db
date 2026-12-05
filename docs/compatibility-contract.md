@@ -8,25 +8,32 @@ hardware, or filesystems.
 ## Version spaces
 
 - **Package:** `seaworld-db` 1.0.0 is the first stable Rust package release.
-- **Public API:** API 1.0.0 is the backend-neutral Rust client contract described
+- **Public API:** API 1.1.0 is the backend-neutral Rust client contract described
   in [the public API](public-api.md). Compatible API additions use a later 1.x
   version; breaking changes require API 2.0.0.
-- **On disk:** V4 is the current file format. V1--V4 remain readable; format
+- **On disk:** V5 is the current file format. V1--V5 remain readable; format
   version changes follow the explicit migration/feature-flag rules below and do
   not track package or API version automatically.
 
 ## Format compatibility
 
-- New databases use SeaWorld format V4; V1, V2, V3 and V4 are readable. The
+- New databases use SeaWorld format V5; V1–V5 are readable. V5 adds optional
+  collection schemas as transactional metadata. The
   checked-in Java-generated V1 fixture remains a compatibility oracle. V1
   retains single-operation CRUD; transactions and indexes require a copy to
-  V2 or newer, and owning snapshots require V3 or newer.
+  V2 or newer, owning snapshots require V3 or newer, and schemas require V5.
+- Opening V1–V4 never upgrades the file. `write_v5_compacted_copy` creates a
+  separate V5 copy; it does not switch or replace the source. Backup/restore
+  outputs V5 while format-preserving compaction retains the input version.
 - Opening an older file does not silently migrate it. An unknown format version
   is rejected as `Error::UnsupportedFormatVersion`, mapped to the stable
   `unknown_format_version` category. Unsupported required flags are
   `Error::UnsupportedFeature`, mapped to `incompatible_format`. Malformed
   headers remain `corrupt_format`, and checksum or semantic failures are
   `integrity_failure`; clients must use the code rather than parse diagnostics.
+- Writes whose append/sync outcome is ambiguous use the additive
+  `outcome_unknown` error code. Clients must reopen and inspect committed state
+  before retrying; `RequestId` remains non-idempotent correlation metadata.
 - Compacted-copy migration is explicit and does not overwrite an existing target.
   Verify the new copy and retain the source until the application accepts it.
   Changes that make existing bytes unreadable or reinterpret their meaning need
@@ -35,7 +42,7 @@ hardware, or filesystems.
   need not change the file version, but still require semantic compatibility tests.
 - Backup, restore and compaction preserve the database UUID, live collection and
   document IDs, index definitions and committed document-ID high-water mark.
-  V3/V4 commit-version watermarks never move backwards and may advance during a
+  V3–V5 commit-version watermarks never move backwards and may advance during a
   copy. Copies can diverge under the same UUID; later allocations in one copy
   are not known to the others. Rolled-back provisional IDs may be reused.
 
@@ -44,7 +51,7 @@ hardware, or filesystems.
 The encoded document limit is 16 MiB; an encoded record is at most 17 MiB,
 and a database file at most 128 MiB. One transaction is limited to 10,000
 operations and 64 MiB of encoded operation data, including V4 index publication
-records. Bulk operations use one transaction and can therefore fail at these
+and V5 schema records. Bulk operations use one transaction and can therefore fail at these
 limits without publishing a partial result. Query result limit and offset are
 at most 100,000; filter depth is 64 and node count 1,024. Paths have at most 64
 segments; projections accept at most 1,024 paths. Projected query results have
@@ -70,13 +77,13 @@ details and limitations.
 
 ### V1-BLOCKER
 
-None known. Package version 1.0.0 and API version 1.0.0 freeze the documented
-Rust contract. `PublicQueryRow` is backend-neutral and `ErrorCode` is
+None known. Package version 1.0.0 and API version 1.1.0 freeze the documented
+Rust contract at its current additive level. `PublicQueryRow` is backend-neutral and `ErrorCode` is
 non-exhaustive; request IDs do not imply deduplication. A Git tag and GitHub
 release are deliberately separate owner actions and have not been created here.
 
 The present Linux/Windows release gate includes generated document and recovery
-inputs, V1--V4 plus Java-V1 compatibility fixtures, indexed/full-scan
+inputs, V1--V5 plus Java-V1 compatibility fixtures, indexed/full-scan
 differentials, snapshots, backup/restore, compaction, and bounded semantic
 process-crash cases for composite mutations. Those cases close the current
 parser/recovery fuzzing and composite-crash technical qualification item; they

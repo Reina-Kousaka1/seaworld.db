@@ -12,6 +12,7 @@ pub(crate) const FORMAT_VERSION: u16 = 1;
 pub(crate) const TRANSACTION_FORMAT_VERSION: u16 = 2;
 pub(crate) const MVCC_FORMAT_VERSION: u16 = 3;
 pub(crate) const PERSISTENT_INDEX_FORMAT_VERSION: u16 = 4;
+pub(crate) const COLLECTION_SCHEMA_FORMAT_VERSION: u16 = 5;
 pub(crate) const HEADER_MAGIC: &[u8; 8] = b"SWDB\r\n\x1a\n";
 pub(crate) const RECORD_MAGIC: &[u8; 4] = b"SWBL";
 
@@ -52,6 +53,7 @@ pub(crate) fn decode_header(bytes: &[u8]) -> Result<FileHeader> {
         && version != TRANSACTION_FORMAT_VERSION
         && version != MVCC_FORMAT_VERSION
         && version != PERSISTENT_INDEX_FORMAT_VERSION
+        && version != COLLECTION_SCHEMA_FORMAT_VERSION
     {
         return Err(Error::UnsupportedFormatVersion(version));
     }

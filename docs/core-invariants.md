@@ -9,14 +9,15 @@ not a commitment to adopt another database's storage engine or protocol.
 
 | Invariant | Current SeaWorld mechanism and evidence |
 | --- | --- |
-| Acknowledged commit boundary | V2--V4 append a complete checksummed transaction batch, call `File::sync_all()`, then publish in-memory state. A successful `commit()` returns only after that sync. |
+| Acknowledged commit boundary | V2–V5 append a complete checksummed transaction batch, call `File::sync_all()`, then publish in-memory state. A successful `commit()` returns only after that sync. |
 | Atomic crash visibility | Replay applies a batch only after its matching `TX_COMMIT`. Process-kill tests require the complete before or after state, never a partial batch. |
 | Unacknowledged writes | A suffix without a complete matching commit is truncated only by writable recovery; read-only opens return `RecoveryRequired`. |
 | Confirmed data on recovery | Complete, valid committed batches replay in log order. Complete checksum or semantic failures fail closed instead of being skipped. |
-| Metadata/data coherence | Transaction replay validates begin/mutation/root/commit order, identifiers, watermarks, collection state, and index references. |
+| Metadata/data coherence | Transaction replay validates begin/mutation/root/schema/commit order, identifiers, watermarks, collection state, schemas, and index references. |
 | Index truth | V4 pages and root publications are in the same batch as document changes. Reopen and integrity checks validate tree contents against live documents; executor candidates are filter-rechecked. |
-| Compaction/backup safety | A same-directory temporary copy is validated before no-overwrite hard-link publication. Source data is unchanged; V4 compaction retains V4 and rebuilds live persistent roots. |
-| Format compatibility | V1--V4 remain readable; the Java V1 fixture is an integration fixture. New files use V4. |
+| Compaction/backup safety | A same-directory temporary copy is validated before no-overwrite hard-link publication. Source data is unchanged; format-preserving V4/V5 compaction retains its version and rebuilds live persistent roots. |
+| Format compatibility | V1–V5 remain readable; the Java V1 fixture is an integration fixture. New files use V5; older files upgrade only through an explicit separate V5 copy. |
+| Schema enforcement | V5 writes validate optional collection schemas; schema changes and document edits commit in one WAL transaction. V1–V4 remain schema-less and are never silently migrated. |
 | Semantics-neutral diagnostics | Optimization observation is opt-in, bounded, non-persistent, and recommendation-only. |
 | Capacity rejection | A write that would exceed the 128 MiB file limit is rejected with `CapacityExhausted` before any append, including whole V4 index creations. The file, handle and committed state are unchanged; no retry occurs. |
 | Index creation ordering | V4 index pages are appended as one standalone batch and synchronized once, then the index definition is appended and synchronized. The definition never becomes durable before the pages it references; interrupted batches leave only unreachable pages. |
@@ -31,7 +32,7 @@ outcome-ambiguous and the handle fails closed until reopen.
 
 ```text
 validate bounded staged state and index batch
-  -> append TX_BEGIN / mutations / V4 pages / V4 roots / TX_COMMIT
+  -> append TX_BEGIN / mutations / V4-V5 pages / roots / schema records / TX_COMMIT
   -> File::sync_all()                 (acknowledgement boundary)
   -> publish documents, MVCC, indexes (in-memory materialization)
 ```

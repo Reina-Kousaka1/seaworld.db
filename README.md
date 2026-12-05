@@ -22,8 +22,8 @@ embed SQLite, PostgreSQL, MongoDB, H2, Derby, or WiredTiger.
 | --- | --- |
 | Package | `seaworld-db` `1.0.0` |
 | Public API | `1.0.0` |
-| Current on-disk format | V4 |
-| Readable on-disk formats | V1–V4 |
+| Current on-disk format | V5 |
+| Readable on-disk formats | V1–V5 |
 | License | [AGPL-3.0-only](LICENSE) |
 
 Package, public API, and on-disk format are separate version spaces. Their
@@ -31,12 +31,9 @@ initial package/API values happen to match; future format and API changes are
 versioned independently. The checked-in Java-generated V1 fixture remains part
 of the compatibility contract.
 
-**SeaWorld DB 1.1 Beta** (`v1.1.0-beta`) is the current pre-release. Its
-package version is `1.1.0-beta`; Public API remains `1.0.0`, and the on-disk
-format remains V4. It retains V1--V4 read compatibility, including the
-Java-generated V1 fixture. The earlier `v1.1.0-beta.1` remains a historical
-pre-release. See the [SeaWorld DB 1.1 Beta release notes](docs/releases/v1.1.0-beta.md)
-for the current scope and limits.
+The current local development work advances the public API to `1.1.0` and
+creates new files as V5. V1–V4 remain readable; V5 adds optional persisted,
+transactional collection schemas. These local changes are not a release claim.
 
 ## What SeaWorld is
 
@@ -86,7 +83,7 @@ arrays or introduce multikey indexes.
 
 - Explicit begin, commit, rollback, and read-your-own-writes in a transaction.
 - One writer and bounded concurrent readers.
-- V3/V4 owning MVCC snapshots and fixed read-only readers retain a stable
+- V3–V5 owning MVCC snapshots and fixed read-only readers retain a stable
   committed view across later inserts, deletes, and predicate changes.
 - A later reader sees later commits; an older snapshot does not gain phantoms.
 - Transactions are bounded to 10,000 operations and 64 MiB of encoded operation
@@ -95,11 +92,11 @@ arrays or introduce multikey indexes.
 ### Indexes
 
 - Built-in primary document-ID lookup.
-- Persistent single-field secondary and unique indexes for V2–V4 files.
+- Persistent single-field secondary and unique indexes for V2–V5 files.
 - Equality and ordered range candidates for indexable scalar values.
 - Nested object paths, explicit `null`, booleans, integers, finite floats, and
   strings can be indexed. Missing fields have no index entry.
-- V4 stores checksummed copy-on-write B+Tree pages and loads persisted index
+- V4+ stores checksummed copy-on-write B+Tree pages and loads persisted index
   entries from published roots on reopen. V2/V3 rebuild index entries from
   committed documents on open.
 
@@ -140,7 +137,7 @@ Add SeaWorld to a Rust project:
 seaworld-db = "1.0.0"
 ```
 
-Create a V4 database, insert a document, query it, apply a field update, and
+Create a V5 database, insert a document, query it, apply a field update, and
 commit a transaction:
 
 ```rust
@@ -205,7 +202,7 @@ API shapes exercised by the V1 document-operation tests.
 
 ## Public API stability
 
-The **Public API 1.0.0** contract is stable throughout API major version 1.
+The **Public API 1.1.0** contract is stable throughout API major version 1.
 `PublicEngine`, `PublicTransaction`, `ApiInfo`, `Capabilities`, `EngineHealth`,
 `RequestId`, `OperationContext`, `PublicQueryRow`, `PublicRowValue`,
 `ErrorCode`, and `API_VERSION` form the backend-neutral boundary. Their document
@@ -234,9 +231,9 @@ Use `Capabilities::supports(name)` to distinguish:
 - `Some(false)`: known and unsupported;
 - `None`: unknown future capability.
 
-V1 guarantees native queries, projections, direct `ArrayContains`, field
-updates, and transactions. It explicitly reports durable request deduplication
-as unsupported.
+The embedded engine supports native queries, projections, direct `ArrayContains`,
+field updates, transactions, and optional V5 collection schemas. It explicitly
+reports durable request deduplication as unsupported.
 
 `RequestId` and `OperationContext` are correlation metadata only. They do not
 provide durable idempotency, write deduplication, exactly-once execution, or a
@@ -246,7 +243,7 @@ safe retry after an outcome-ambiguous commit.
 
 SeaWorld stores a custom, checksummed append-only record log. V4 adds immutable
 checksummed B+Tree pages and transactionally published index roots in the same
-file. A V2–V4 commit writes a complete transaction batch, synchronizes it with
+file; V5 adds transactional collection-schema records. A V2–V5 commit writes a complete transaction batch, synchronizes it with
 `File::sync_all`, then publishes the in-memory state. A complete transaction
 marker is the recovery decision point.
 
@@ -279,17 +276,20 @@ exhaustive input coverage or formal verification.
 
 ## Backup, restore, and compaction
 
-`Database::backup` writes a validated compacted V4 copy of a committed view to
+`Database::backup` writes a validated compacted copy of a committed view to
 a new path. `Database::verify_backup` performs read-only structural validation.
-`Database::restore_backup` validates a source and writes a validated V4 copy to
+`Database::restore_backup` validates a source and writes a validated V5 copy to
 a new target. Backup, restore, and compaction do not overwrite an existing
 target.
 
-Copies preserve the database UUID, live collection/document IDs, index
-definitions, and committed document-ID high-water mark. V3/V4 commit-version
+Compacted copies preserve the database UUID, live collection/document IDs,
+index definitions, schemas (V5), and committed document-ID high-water mark.
+V3–V5 commit-version
 watermarks never move backwards, although compaction can advance a watermark
-while reconstructing a copy. Backup sources may be V1–V4; backup and restore
-output V4.
+while reconstructing a copy. Backup sources may be V1–V5; `backup` and
+`restore_backup` publish V5 copies. `write_compacted_copy` preserves the source
+format; `write_v5_compacted_copy` is the explicit, non-destructive V1–V4-to-V5
+upgrade path.
 
 Indexed V4 workloads grow the file through copy-on-write pages. A write that
 would exceed the 128 MiB file limit is rejected before any byte is written with
@@ -335,8 +335,8 @@ The shell provides `.help`, `.open`, `.create`, `.collections`, `.indexes`,
 | --- | --- |
 | Package | `1.0.0` |
 | Public API | `1.0.0` |
-| Current disk format | V4 |
-| Readable disk formats | V1–V4 |
+| Current disk format | V5 |
+| Readable disk formats | V1–V5 |
 | Java V1 fixture | Supported compatibility fixture |
 | Ubuntu 24.04 x86_64 | CI-qualified |
 | Windows latest x86_64 | CI-qualified |

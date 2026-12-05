@@ -10,7 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use seaworld_db::{Database, DocumentId};
+use seaworld_db::{
+    CollectionSchema, Database, Document, DocumentId, FieldConstraint, FieldType, Value,
+};
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -45,12 +47,24 @@ impl Drop for TempDatabase {
 }
 
 fn kill_process(temp: &TempDatabase, point: &str, recovery_mode: bool) -> ExitStatus {
+    kill_process_with_mode(temp, point, recovery_mode, None)
+}
+
+fn kill_process_with_mode(
+    temp: &TempDatabase,
+    point: &str,
+    recovery_mode: bool,
+    mode: Option<&str>,
+) -> ExitStatus {
     let _ = fs::remove_file(&temp.ready_path);
     let mut command = Command::new(env!("CARGO_BIN_EXE_crash_writer"));
     command
         .arg(&temp.path)
         .env("SEAWORLD_CRASH_AT", point)
         .env("SEAWORLD_CRASH_READY_FILE", &temp.ready_path);
+    if let Some(mode) = mode {
+        command.arg(mode);
+    }
     if recovery_mode {
         command.arg("--recover");
     }
@@ -77,6 +91,10 @@ fn kill_writer(temp: &TempDatabase, point: &str) -> ExitStatus {
     kill_process(temp, point, false)
 }
 
+fn kill_writer_mode(temp: &TempDatabase, point: &str, mode: &str) -> ExitStatus {
+    kill_process_with_mode(temp, point, false, Some(mode))
+}
+
 fn empty_database(path: &PathBuf) {
     Database::create(path).unwrap().close().unwrap();
 }
@@ -87,6 +105,68 @@ fn empty_v2_database(path: &PathBuf) {
 
 fn empty_v1_database(path: &PathBuf) {
     Database::create_v1(path).unwrap().close().unwrap();
+}
+
+#[test]
+fn schema_migration_and_document_update_recover_as_one_atomic_commit() {
+    for (point, committed) in [
+        ("transaction_after_last_operation", false),
+        ("transaction_after_commit_write_before_sync", true),
+        ("transaction_after_sync_before_return", true),
+    ] {
+        let temp = TempDatabase::new();
+        let mut database = Database::create(temp.path()).unwrap();
+        database.create_collection("members").unwrap();
+        database
+            .insert(
+                "members",
+                Document::empty().with("name", Value::String("Alice".into())),
+            )
+            .unwrap();
+        database.close().unwrap();
+
+        assert!(
+            !kill_writer_mode(&temp, point, "--schema-migration").success(),
+            "process should stop at {point}"
+        );
+        let mut recovered = Database::open(temp.path()).unwrap();
+        let id = DocumentId::new(1).unwrap();
+        let document = recovered.get("members", id).unwrap().unwrap();
+        if committed {
+            let schema = CollectionSchema::new(1, false)
+                .unwrap()
+                .with_field("name", FieldConstraint::new(FieldType::String).required())
+                .unwrap()
+                .with_field("active", FieldConstraint::new(FieldType::Bool).required())
+                .unwrap();
+            assert_eq!(
+                recovered.collection_schema("members").unwrap(),
+                Some(&schema)
+            );
+            assert_eq!(document.get("active"), Some(&Value::Bool(true)));
+            assert_eq!(recovered.current_version().unwrap().value(), 3);
+        } else {
+            assert_eq!(recovered.collection_schema("members").unwrap(), None);
+            assert_eq!(document.get("active"), None);
+            assert_eq!(recovered.current_version().unwrap().value(), 2);
+        }
+        recovered.close().unwrap();
+
+        let reopened = Database::open(temp.path()).unwrap();
+        if committed {
+            assert!(reopened.collection_schema("members").unwrap().is_some());
+            assert_eq!(
+                reopened.get("members", id).unwrap().unwrap().get("active"),
+                Some(&Value::Bool(true))
+            );
+        } else {
+            assert!(reopened.collection_schema("members").unwrap().is_none());
+            assert_eq!(
+                reopened.get("members", id).unwrap().unwrap().get("active"),
+                None
+            );
+        }
+    }
 }
 
 #[test]

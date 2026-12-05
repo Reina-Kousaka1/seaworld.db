@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Version of the transport-neutral SeaWorld API, not the package or file format.
-pub const API_VERSION: &str = "1.0.0";
+pub const API_VERSION: &str = "1.1.0";
 
 /// An application-supplied correlation ID. It does not provide deduplication.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -74,6 +74,7 @@ pub struct Capabilities {
     pub array_contains: bool,
     pub field_updates: bool,
     pub transactions: bool,
+    pub collection_schemas: bool,
     pub durable_request_deduplication: bool,
 }
 
@@ -89,6 +90,7 @@ impl Capabilities {
             "array_contains" => Some(self.array_contains),
             "field_updates" => Some(self.field_updates),
             "transactions" => Some(self.transactions),
+            "collection_schemas" => Some(self.collection_schemas),
             "durable_request_deduplication" => Some(self.durable_request_deduplication),
             _ => None,
         }
@@ -173,6 +175,13 @@ pub trait PublicEngine {
     fn close(self: Box<Self>) -> Result<()>;
     fn collection_names(&self) -> Result<Vec<String>>;
     fn create_collection(&mut self, name: &str) -> Result<CollectionId>;
+    /// Returns a collection's owned schema definition, if one is published.
+    fn collection_schema(&self, collection: &str) -> Result<Option<crate::CollectionSchema>> {
+        let _ = collection;
+        Err(Error::UnsupportedFeature(
+            "collection schemas are not supported by this engine".into(),
+        ))
+    }
     fn insert(&mut self, collection: &str, document: Document) -> Result<DocumentId>;
     fn get(&self, collection: &str, id: DocumentId) -> Result<Option<Document>>;
     /// Returns complete owned documents after the native query's sort and page.
@@ -211,6 +220,17 @@ pub trait PublicEngine {
 /// contract. Reads through `get` include its own staged writes.
 pub trait PublicTransaction {
     fn create_collection(&mut self, name: &str) -> Result<CollectionId>;
+    /// Stages a schema publication into this transaction's atomic commit.
+    fn set_collection_schema(
+        &mut self,
+        collection: &str,
+        schema: crate::CollectionSchema,
+    ) -> Result<()> {
+        let _ = (collection, schema);
+        Err(Error::UnsupportedFeature(
+            "collection schemas are not supported by this engine".into(),
+        ))
+    }
     fn insert(&mut self, collection: &str, document: Document) -> Result<DocumentId>;
     fn get(&self, collection: &str, id: DocumentId) -> Result<Option<Document>>;
     fn update_fields(
@@ -246,6 +266,9 @@ impl PublicEngine for Database {
 
     fn create_collection(&mut self, name: &str) -> Result<CollectionId> {
         Database::create_collection(self, name)
+    }
+    fn collection_schema(&self, collection: &str) -> Result<Option<crate::CollectionSchema>> {
+        Ok(Database::collection_schema(self, collection)?.cloned())
     }
     fn insert(&mut self, collection: &str, document: Document) -> Result<DocumentId> {
         Database::insert(self, collection, document)
@@ -300,6 +323,13 @@ impl PublicTransaction for Transaction<'_> {
     fn create_collection(&mut self, name: &str) -> Result<CollectionId> {
         Transaction::create_collection(self, name)
     }
+    fn set_collection_schema(
+        &mut self,
+        collection: &str,
+        schema: crate::CollectionSchema,
+    ) -> Result<()> {
+        Transaction::set_collection_schema(self, collection, schema)
+    }
     fn insert(&mut self, collection: &str, document: Document) -> Result<DocumentId> {
         Transaction::insert(self, collection, document)
     }
@@ -333,6 +363,7 @@ pub const fn capabilities() -> Capabilities {
         array_contains: true,
         field_updates: true,
         transactions: true,
+        collection_schemas: true,
         durable_request_deduplication: false,
     }
 }

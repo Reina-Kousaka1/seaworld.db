@@ -10,7 +10,7 @@ data or protect against intentional edits.
 - The database file contains application documents and metadata; treat it as sensitive user data.
 - The caller supplies the file path. Collection names, field names, and document values do not become file paths.
 - The engine parses database bytes as untrusted input. Application code remains responsible for deciding which files it opens.
-- There is no network listener, telemetry, encryption, authentication, authorization, or automatic outbound communication.
+- Without the optional `mtls-monitor` feature there is no network listener, telemetry, authentication, authorization, or automatic outbound communication. The embedded database file is not encrypted at rest.
 
 ## Threats and current controls
 
@@ -35,7 +35,7 @@ The current engine uses safe Rust and has no `unsafe` blocks in the core. Databa
 
 ## Future network boundary
 
-A future server must reuse the same engine and separately design authentication, authorization, TLS, rate limits, connection limits, and request-size limits. SeaWorld will use established cryptographic libraries rather than custom cryptography. None of these controls exists today.
+The optional `mtls-monitor` feature implements only a bounded, read-only health/readiness control plane using rustls TLS 1.3, CA-validated client certificates, per-certificate SHA-256 allowlisting, request limits, timeouts, and a fixed worker pool. It exposes no documents, database queries, backup/restore, or mutations. See [the monitor contract](mtls-monitor.md). A full data-serving protocol, durable write idempotency, document-level authorization, and cloud replication remain unimplemented. This limited monitor does not change the embedded engine's transaction or storage formats.
 
 ## Validation work still needed
 

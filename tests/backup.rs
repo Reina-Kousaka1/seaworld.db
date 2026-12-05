@@ -113,7 +113,7 @@ fn backup_during_staged_transaction_restores_committed_state_and_watermarks() {
 
     let report = Database::verify_backup(&backup).unwrap();
     assert_eq!(report.database_id, identity);
-    assert_eq!(report.format_version, 4);
+    assert_eq!(report.format_version, 5);
     assert_eq!(report.document_count, 1);
     assert_eq!(report.index_count, 2);
     assert!(report.committed_version >= version);
@@ -273,7 +273,7 @@ fn java_v1_fixture_can_be_verified_and_restored_without_changing_it() {
     assert_eq!(report.format_version, 1);
     Database::restore_backup(&source, &restored).unwrap();
     let restored_db = Database::open_reader(&restored).unwrap();
-    assert_eq!(restored_db.format_version(), 4);
+    assert_eq!(restored_db.format_version(), 5);
     assert_eq!(restored_db.database_id(), report.database_id);
     assert_eq!(
         restored_db.document_ids("users").unwrap(),

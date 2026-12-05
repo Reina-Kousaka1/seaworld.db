@@ -3,8 +3,8 @@
 use std::{env, path::PathBuf, process};
 
 use seaworld_db::{
-    CompareAndSetExpectation, CompareAndSetResult, CompareOp, Database, Document, DocumentId,
-    DocumentOperation, FieldPath, Filter, Query, Value,
+    CollectionSchema, CompareAndSetExpectation, CompareAndSetResult, CompareOp, Database, Document,
+    DocumentId, DocumentOperation, FieldConstraint, FieldPath, FieldType, Filter, Query, Value,
 };
 
 fn path(value: &str) -> FieldPath {
@@ -15,7 +15,7 @@ fn main() {
     let mut arguments = env::args_os().skip(1);
     let Some(database_path) = arguments.next().map(PathBuf::from) else {
         eprintln!(
-            "usage: crash_writer <database-path> [--recover|--backup TARGET|--compact TARGET|--compact-verified TARGET|--create-index|--bulk-update|--bulk-delete|--upsert|--mixed-transaction|--compare-and-set]"
+            "usage: crash_writer <database-path> [--recover|--backup TARGET|--compact TARGET|--compact-verified TARGET|--create-index|--bulk-update|--bulk-delete|--upsert|--mixed-transaction|--compare-and-set|--schema-migration]"
         );
         process::exit(2);
     };
@@ -167,6 +167,21 @@ fn main() {
                     "crash fixture compare-and-set condition did not match".into(),
                 ));
             }
+            transaction.commit()
+        })(),
+        Some("--schema-migration") => (|| {
+            let mut transaction = database.begin_transaction()?;
+            transaction.update(
+                "members",
+                DocumentId::new(1)?,
+                Document::empty()
+                    .with("name", Value::String("Alice".into()))
+                    .with("active", Value::Bool(true)),
+            )?;
+            let schema = CollectionSchema::new(1, false)?
+                .with_field("name", FieldConstraint::new(FieldType::String).required())?
+                .with_field("active", FieldConstraint::new(FieldType::Bool).required())?;
+            transaction.set_collection_schema("members", schema)?;
             transaction.commit()
         })(),
         _ => (|| {

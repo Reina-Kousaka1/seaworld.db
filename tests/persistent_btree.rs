@@ -91,7 +91,7 @@ fn assert_index_matches_scan(database: &Database, operator: CompareOp, value: i6
 fn persistent_range_index_reopens_and_tracks_committed_mutations() {
     let temp = TempDatabase::new();
     let mut database = Database::create(&temp.path).unwrap();
-    assert_eq!(database.format_version(), 4);
+    assert_eq!(database.format_version(), 5);
     database.create_collection("users").unwrap();
     let mut transaction = database.begin_transaction().unwrap();
     for ordinal in 0..700_i64 {
@@ -182,7 +182,7 @@ fn integrity_report_and_backup_restore_preserve_a_consistent_indexed_state() {
     database.create_index("users", "score").unwrap();
 
     let report = database.check_integrity().unwrap();
-    assert_eq!(report.format_version, 4);
+    assert_eq!(report.format_version, 5);
     assert_eq!(report.collection_count, 1);
     assert_eq!(report.document_count, 96);
     assert_eq!(report.index_count, 1);

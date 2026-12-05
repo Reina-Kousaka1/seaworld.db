@@ -3,7 +3,7 @@
 //! SeaWorld DB V1 embedded document database engine.
 //!
 //! The public API and the planned SQL adapter share one document-native engine. The
-//! V1/V2/V3 files remain readable; new databases use V4 persistent index pages.
+//! V1–V4 files remain readable; new databases use V5 with optional collection schemas.
 
 mod advisor;
 mod api;
@@ -13,8 +13,11 @@ mod document;
 mod error;
 mod format;
 mod index;
+#[cfg(feature = "mtls-monitor")]
+pub mod monitor;
 mod mvcc;
 mod query;
+pub mod schema;
 mod sql;
 mod storage;
 mod update;
@@ -43,6 +46,10 @@ pub use query::{
     CompareOp, Filter, MAX_FILTER_DEPTH, MAX_FILTER_NODES, MAX_PROJECTED_BYTES,
     MAX_PROJECTION_FIELDS, MAX_QUERY_RESULTS, ProjectedRow, Projection, Query, QueryPlan, QueryRow,
     SortDirection,
+};
+pub use schema::{
+    CollectionSchema, FieldConstraint, FieldType, MAX_SCHEMA_BYTES, MAX_SCHEMA_FIELD_NAME_BYTES,
+    MAX_SCHEMA_FIELDS,
 };
 pub use sql::{MAX_SQL_BYTES, MAX_SQL_TOKENS, SqlResult, SqlRow};
 pub use storage::{

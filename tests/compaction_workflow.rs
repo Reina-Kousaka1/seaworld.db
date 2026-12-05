@@ -12,7 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use seaworld_db::{Database, Document, Error, Filter, Query, Value};
+use seaworld_db::{
+    CollectionSchema, Database, Document, Error, FieldConstraint, FieldType, Filter, Query, Value,
+};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 
@@ -90,6 +92,15 @@ fn populate(mut database: Database) -> Vec<(i64, Document)> {
             );
         }
     }
+    if database.format_version() >= 5 {
+        let schema = CollectionSchema::new(1, false)
+            .unwrap()
+            .with_field("score", FieldConstraint::new(FieldType::Integer).required())
+            .unwrap()
+            .with_field("name", FieldConstraint::new(FieldType::String).required())
+            .unwrap();
+        database.set_collection_schema("users", schema).unwrap();
+    }
     let expected = rows(&database);
     database.close().unwrap();
     expected
@@ -97,7 +108,7 @@ fn populate(mut database: Database) -> Vec<(i64, Document)> {
 
 #[test]
 fn verified_compaction_preserves_data_for_every_format_version() {
-    for version in 1..=4_u16 {
+    for version in 1..=5_u16 {
         let dir = TestDir::new();
         let source = dir.path("source.seaworld.db");
         let target = dir.path("compacted.seaworld.db");
@@ -105,7 +116,9 @@ fn verified_compaction_preserves_data_for_every_format_version() {
             1 => Database::create_v1(&source),
             2 => Database::create_v2(&source),
             3 => Database::create_v3(&source),
-            _ => Database::create(&source),
+            4 => Database::create_v4(&source),
+            5 => Database::create(&source),
+            _ => unreachable!(),
         }
         .unwrap();
         let expected = populate(database);
@@ -127,6 +140,12 @@ fn verified_compaction_preserves_data_for_every_format_version() {
         let copy = Database::open(&report.path).unwrap();
         assert_eq!(copy.format_version(), version);
         assert_eq!(rows(&copy), expected, "V{version}");
+        if version == 5 {
+            assert_eq!(
+                copy.collection_schema("users").unwrap().unwrap().version(),
+                1
+            );
+        }
         copy.check_integrity().unwrap();
         // No temporary siblings or writer-lock files of the copy survive.
         assert!(

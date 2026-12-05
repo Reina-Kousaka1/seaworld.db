@@ -356,13 +356,14 @@ fn recovery_rejects_invalid_transaction_state_without_mutating_the_file() {
         ("mutation outside transaction", &[(2, 1)]),
     ];
 
-    for format_version in [2, 3, 4] {
+    for format_version in [2, 3, 4, 5] {
         for (case, records) in malformed_logs {
             let temp = TempDatabase::new();
             let database = match format_version {
                 2 => Database::create_v2(&temp.path).unwrap(),
                 3 => Database::create_v3(&temp.path).unwrap(),
-                4 => Database::create(&temp.path).unwrap(),
+                4 => Database::create_v4(&temp.path).unwrap(),
+                5 => Database::create(&temp.path).unwrap(),
                 _ => unreachable!(),
             };
             database.close().unwrap();
@@ -864,6 +865,49 @@ fn one_process_cannot_open_a_second_writer() {
 }
 
 #[test]
+fn hard_link_alias_cannot_open_a_second_writer() {
+    let temp = TempDatabase::new();
+    let database = Database::create(&temp.path).unwrap();
+    let alias = temp.path.with_file_name(format!(
+        "{}.alias",
+        temp.path.file_name().unwrap().to_string_lossy()
+    ));
+    fs::hard_link(&temp.path, &alias).expect("create same-volume hard-link test alias");
+
+    let alias_for_thread = alias.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let opener = std::thread::spawn(move || {
+        let outcome = match Database::open(alias_for_thread) {
+            Ok(database) => {
+                database.close().unwrap();
+                "opened"
+            }
+            Err(Error::Locked) => "locked",
+            Err(_) => "other error",
+        };
+        sender.send(outcome).unwrap();
+    });
+    let outcome = receiver.recv_timeout(std::time::Duration::from_secs(2));
+    if outcome != Ok("locked") {
+        database.close().unwrap();
+        let after_release = receiver.recv_timeout(std::time::Duration::from_secs(2));
+        opener.join().unwrap();
+        panic!(
+            "hard-link alias open result before owner close: {outcome:?}; after release: {after_release:?}"
+        );
+    }
+
+    database.close().unwrap();
+    opener.join().unwrap();
+    let alias_database = Database::open(&alias).unwrap();
+    alias_database.close().unwrap();
+    fs::remove_file(&alias).unwrap();
+    let mut alias_lock = alias.as_os_str().to_os_string();
+    alias_lock.push(".writer.lock");
+    fs::remove_file(PathBuf::from(alias_lock)).unwrap();
+}
+
+#[test]
 fn non_finite_float_values_are_rejected() {
     assert!(Value::floating(f64::NAN).is_err());
     let temp = TempDatabase::new();
@@ -935,20 +979,21 @@ fn compacted_copy_preserves_live_data_and_does_not_replace_the_source() {
 }
 
 #[test]
-fn compacted_copy_preserves_the_source_format_from_v1_through_v4() {
-    for source_format in 1..=4 {
+fn compacted_copy_preserves_the_source_format_from_v1_through_v5() {
+    for source_format in 1..=5 {
         let source = TempDatabase::new();
         let target = TempDatabase::new();
         let mut database = match source_format {
             1 => Database::create_v1(&source.path).unwrap(),
             2 => Database::create_v2(&source.path).unwrap(),
             3 => Database::create_v3(&source.path).unwrap(),
-            4 => Database::create(&source.path).unwrap(),
+            4 => Database::create_v4(&source.path).unwrap(),
+            5 => Database::create(&source.path).unwrap(),
             _ => unreachable!(),
         };
         database.create_collection("users").unwrap();
         let id = database.insert("users", sample_document()).unwrap();
-        if source_format == 4 {
+        if source_format >= 4 {
             database.create_index("users", "credits").unwrap();
         }
         let source_bytes = fs::read(&source.path).unwrap();
@@ -978,7 +1023,7 @@ fn compacted_copy_preserves_the_source_format_from_v1_through_v4() {
             compacted.get("users", id).unwrap(),
             Some(&sample_document())
         );
-        if source_format == 4 {
+        if source_format >= 4 {
             let indexes = compacted.indexes().unwrap();
             assert_eq!(indexes.len(), 1);
             assert!(indexes[0].root_page_id.is_some());

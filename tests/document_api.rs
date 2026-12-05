@@ -189,7 +189,7 @@ fn field_updates_are_atomic_and_indexed_across_reopen() {
 
 #[test]
 fn public_api_metadata_and_error_codes_are_transport_neutral() {
-    assert_eq!(seaworld_db::API_VERSION, "1.0.0");
+    assert_eq!(seaworld_db::API_VERSION, "1.1.0");
     assert_eq!(env!("CARGO_PKG_VERSION"), "1.1.0-beta");
     assert!(seaworld_db::capabilities().projections);
     assert!(!seaworld_db::capabilities().durable_request_deduplication);
@@ -200,6 +200,12 @@ fn public_api_metadata_and_error_codes_are_transport_neutral() {
     assert!(seaworld_db::RequestId::new("x".repeat(129)).is_err());
     assert_eq!(Error::Locked.code(), seaworld_db::ErrorCode::Locked);
     assert_eq!(Error::Locked.code().as_str(), "locked");
+    let ambiguous = Error::OutcomeUnknown(Box::new(Error::Io(std::io::Error::other(
+        "synthetic write failure",
+    ))));
+    assert_eq!(ambiguous.code(), ErrorCode::OutcomeUnknown);
+    assert_eq!(ambiguous.code().as_str(), "outcome_unknown");
+    assert!(ambiguous.to_string().contains("do not retry blindly"));
     assert_eq!(
         seaworld_db::capabilities().supports("projections"),
         Some(true)

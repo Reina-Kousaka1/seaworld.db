@@ -214,7 +214,7 @@ fn verified_compaction_after_capacity_error_restores_writes_and_keeps_data() {
     assert!(usage.estimated_live_bytes < usage.file_bytes / 4);
 
     let report = database.compact_verified(&target).unwrap();
-    assert_eq!(report.format_version, 4);
+    assert_eq!(report.format_version, 5);
     assert_eq!(report.path, fs::canonicalize(&target).unwrap());
     assert_eq!(report.source_file_bytes, source_bytes.len() as u64);
     assert_eq!(

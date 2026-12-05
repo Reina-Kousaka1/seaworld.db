@@ -23,9 +23,17 @@ These limits are protective V1 defaults, not a long-term resource-governance
 system. Larger-workload policy changes require a compatibility review; an
 on-disk reinterpretation requires a new format version or feature flag.
 
-## Flexible schema
+## Flexible schema and optional V5 constraints
 
-Collections do not impose a global schema in the first version. A document may omit a field or store different value types in the same field across documents. Schema validation and constraints are planned as explicit metadata layered on the document model, not a reason to make SQL the storage representation.
+Collections without a published schema remain flexible: a document may omit a
+field or store different value types in the same field across documents. V5 can
+optionally attach a versioned top-level `CollectionSchema` with requiredness,
+type, nullability, numeric, and length constraints. Schema definitions are
+committed in the existing transaction log and enforced before writes. V1–V4
+remain schema-less and require an explicit V5 compacted copy before schemas can
+be published. Schema updates validate the projected collection state and may
+be committed atomically with document edits; no automatic data transformation
+is performed. See [schema compatibility](schema-assessment.md).
 
 For queries, a missing field is distinct from a present field whose value is null. In SQL V0, `field = NULL` matches explicit null, while `field != value` also matches a missing field; `IS NULL` syntax is not implemented. Nested paths such as `profile.career` traverse object values only. Arrays remain document values and path traversal does not enter array elements. See [SQL V0 semantics](sql.md); SQL and native queries share the same query matcher.
 
@@ -62,7 +70,7 @@ coerce types. Index constraints are checked by the existing transaction layer.
 the query's committed view, respecting sorting, offset and limit, then stage all
 selected changes in one transaction. The `one` variants additionally cap the
 limit at one. If an operation or commit fails, no partial successful result is
-reported. These convenience methods require a writable V2–V4 handle; they do
+reported. These convenience methods require a writable V2–V5 handle; they do
 not query a caller's already-staged transaction. `upsert_one` updates the first
 selected document or inserts an explicitly supplied base document after applying
 the same operations. It never infers inserted fields from the filter and does not

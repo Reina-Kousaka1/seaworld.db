@@ -1,27 +1,32 @@
 # Transactions and recovery
 
-## V1 compatibility and V2/V3/V4 selection
+## V1 compatibility and V2/V3/V4/V5 selection
 
-V1 remains byte-for-byte unchanged. The reader continues to replay its four operation records, and a V1 handle keeps the original single-operation CRUD behavior. `begin_transaction` and secondary-index creation return an explicit upgrade-required error for V1 files. `write_v2_compacted_copy`, `write_v3_compacted_copy`, and `write_v4_compacted_copy` are non-destructive migration paths. New databases use format V4; explicit V1, V2, and V3 constructors remain available for compatibility tooling.
+V1 remains byte-for-byte unchanged. The reader continues to replay its four operation records, and a V1 handle keeps the original single-operation CRUD behavior. `begin_transaction` and secondary-index creation return an explicit upgrade-required error for V1 files. `write_v2_compacted_copy`, `write_v3_compacted_copy`, `write_v4_compacted_copy`, and `write_v5_compacted_copy` are non-destructive copy paths. New databases use format V5; explicit V1–V4 constructors remain available for compatibility tooling.
 
-V2, V3, and V4 use the existing append-only file as their transaction log. They do not add a second WAL. V4 stores immutable B+Tree page images as checksummed records in the same file. The versioned header distinguishes the record grammar, so a V1 reader never encounters later transaction markers in a file labeled V1.
+V2–V5 use the existing append-only file as their transaction log. They do not add a second WAL. V4 stores immutable B+Tree page images as checksummed records in the same file. V5 adds transactional collection-schema records. The versioned header distinguishes the record grammar, so a V1 reader never encounters later transaction markers in a file labeled V1.
 
 ## Commit protocol
 
-The V2/V3/V4 log writes one contiguous transaction batch:
+The V2–V5 log writes one contiguous transaction batch:
 
 1. `TX_BEGIN(transaction_id)`;
 2. zero or more checksummed mutation records tagged with that ID;
-3. in V4, copy-on-write index pages and root-publication records;
-4. `TX_COMMIT(transaction_id)` as the final record.
+3. in V4+, copy-on-write index pages and root-publication records;
+4. in V5, optional collection-schema records;
+5. `TX_COMMIT(transaction_id)` as the final record.
 
-The engine writes the complete batch, synchronizes the file with `File::sync_all()`, then publishes the staged changes to the in-memory state and returns success. The commit marker is the recovery decision point; the sync is the API's success boundary. A sync error is outcome-ambiguous, so the handle fails closed and must be reopened. A complete marker may replay even if the caller observed an error.
+The engine writes the complete batch, synchronizes the file with `File::sync_all()`, then publishes the staged changes to the in-memory state and returns success. The commit marker is the recovery decision point; the sync is the API's success boundary. An error after append begins (including write, sync, unlock, or post-sync in-memory publication failure) is reported as `ErrorCode::OutcomeUnknown` because the operation may already be committed. The handle fails closed. Close and reopen it, inspect the recovered state, and only then decide whether to issue a new operation; never blindly replay a financial mutation. A complete marker may replay even if the caller observed an error.
 
 `Transaction` holds the database's exclusive mutable borrow. Its own reads see staged changes; no other handle can write the file, and ordinary reads through the borrowed `Database` are unavailable until commit or rollback. V3/V4 provide owning MVCC snapshots and fixed read-only handles for concurrent readers; the database still permits only one writer. Rollback discards its in-memory operation list and writes nothing. IDs returned by an uncommitted insert are provisional and can be reused after rollback; only committed IDs are durable.
 
 Transaction IDs are positive, monotonically allocated by committed transactions and persisted in log order. In V3, the public `CommitVersion` is a distinct type with the same numeric ordinal during normal operation. A rolled-back transaction writes nothing, so the next transaction may reuse its provisional ID. Overflow is an error. The log retains only the current pending transaction during replay; V2/V3 bound transactions to 10,000 operations and 64 MiB of encoded operation data.
 
 ## Transaction-fabric baseline
+
+The optional mTLS monitor exposes no transaction or mutation operation. It is
+not a remote write path, and it does not change `RequestId` from correlation
+metadata into durable idempotency.
 
 SeaWorld already has the small mutation kernel needed for its embedded model:
 
@@ -39,9 +44,10 @@ The transaction ID identifies that concrete log batch. `RequestId` and
 not transaction IDs and are not durable idempotency keys. In V3/V4 a successful
 transaction's log ordinal is the associated `CommitVersion`. An aborted or
 incomplete transaction has no committed version. SeaWorld does not currently
-expose automatic retry: a sync error or interrupted caller observation is
-outcome-ambiguous and the handle must be reopened before the application
-decides how to proceed.
+expose automatic retry: an `outcome_unknown` error or interrupted caller
+observation requires reopen and recovery inspection before the application
+decides how to proceed. `RequestId` remains correlation metadata and cannot
+make a retry safe by itself.
 
 `DocumentOperation::Increment` and `DocumentOperation::Decrement` are typed
 numeric add/subtract mutations. They calculate from the transaction's staged
@@ -61,8 +67,12 @@ writes apply. `snapshot_version` exposes the V3/V4 committed version visible at
 transaction creation for diagnostics; it is `None` for V2.
 
 The current engine still permits one writer only: the writer sidecar lock
-excludes a second cooperative writer process, and `Transaction` owns an
-exclusive mutable borrow of `Database` until it commits or rolls back.
+excludes a second cooperative writer process using the same normalized path.
+On writable open, a non-blocking OS lock is also acquired on the database file
+itself. This catches alternate names for the same file (including hard links)
+that would otherwise use different sidecars, and returns `Locked` instead of
+waiting for the first handle to close. `Transaction` owns an exclusive mutable
+borrow of `Database` until it commits or rolls back.
 Consequently SeaWorld has no overlapping writer transactions from which to
 derive read/write or write/write conflict results today. Concurrent `Set`
 operations are serialized by ownership rather than resolved after the fact;
@@ -79,11 +89,11 @@ The implemented internal conflict model is therefore intentionally narrow:
 | Unique/index validation failure | The batch is rejected before append. |
 | CAS condition mismatch | `ConditionNotMet`; no mutation is staged and it is not an automatic retry signal. |
 | Resource/history bound | A regular limit error; no partial batch is published. |
-| Append/sync outcome ambiguity | The handle fails closed and must be reopened. |
+| Append/sync/post-commit publication outcome ambiguity | `outcome_unknown`; handle fails closed and requires reopen plus state inspection before retry. |
 
 SeaWorld does not automatically retry any of these paths. In particular, CAS
 failure is distinct from a storage failure: callers may choose a new operation,
-whereas a failed sync requires reopen and recovery inspection.
+whereas `outcome_unknown` requires reopen and recovery inspection before retry.
 
 The current conflict boundary is consequently intentionally coarse. The writer
 lock and exclusive mutable database borrow serialize writes. A unique-index or

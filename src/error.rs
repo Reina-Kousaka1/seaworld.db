@@ -6,6 +6,10 @@ use std::{fmt, io};
 #[non_exhaustive]
 pub enum Error {
     Io(io::Error),
+    /// A mutation may have reached durable storage, but the caller did not
+    /// receive an unambiguous success. Close and reopen before deciding whether
+    /// the operation should be retried.
+    OutcomeUnknown(Box<Error>),
     Randomness(getrandom::Error),
     Locked,
     ReadOnly,
@@ -45,6 +49,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[non_exhaustive]
 pub enum ErrorCode {
     Io,
+    OutcomeUnknown,
     Locked,
     ReadOnly,
     RecoveryRequired,
@@ -71,6 +76,7 @@ impl ErrorCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Io => "io",
+            Self::OutcomeUnknown => "outcome_unknown",
             Self::Locked => "locked",
             Self::ReadOnly => "read_only",
             Self::RecoveryRequired => "recovery_required",
@@ -99,6 +105,7 @@ impl Error {
     pub fn code(&self) -> ErrorCode {
         match self {
             Self::Io(_) | Self::Randomness(_) => ErrorCode::Io,
+            Self::OutcomeUnknown(_) => ErrorCode::OutcomeUnknown,
             Self::Locked => ErrorCode::Locked,
             Self::ReadOnly => ErrorCode::ReadOnly,
             Self::RecoveryRequired => ErrorCode::RecoveryRequired,
@@ -136,6 +143,9 @@ impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(formatter, "I/O error: {error}"),
+            Self::OutcomeUnknown(_) => formatter.write_str(
+                "write outcome is unknown; close and reopen the database, inspect committed state, and do not retry blindly",
+            ),
             Self::Randomness(error) => write!(formatter, "could not generate database ID: {error}"),
             Self::Locked => formatter.write_str("database is already open for writing"),
             Self::ReadOnly => formatter.write_str("database handle is read-only"),
@@ -184,6 +194,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
+            Self::OutcomeUnknown(error) => Some(error.as_ref()),
             Self::Randomness(error) => Some(error),
             _ => None,
         }

@@ -1,14 +1,21 @@
 # Public API V1 contract
 
 This document freezes the transport-neutral SeaWorld Rust API at **API version
-1.0.0**. It is not a network protocol or a foreign-function ABI. It deliberately
+1.1.0**. It is not a network protocol or a foreign-function ABI. It deliberately
 hides the append log, B+Tree pages, index entries, borrowed executor rows,
 cursors, and file handles so a future backend can meet the same public contract.
 
 Package version, API version, and on-disk version are separate version spaces.
-The initial V1 package and API version are both `1.0.0`; new databases use
-on-disk format V4 while V1--V3 remain readable. Equal initial package/API
-numbers do not require them to change together in the future.
+The package remains `1.0.0`; the transport-neutral API is now `1.1.0`; new
+databases use format V5 while V1–V4 remain readable. These version numbers do
+not need to change together.
+
+API 1.1 adds bounded `CollectionSchema` and `FieldConstraint` types and
+transactional schema access. On V5, schema definitions are persisted in the
+existing transaction log and enforced before document writes. V1–V4 remain
+schema-less; schema operations on those handles require an explicit V5 copy.
+Schemas cover top-level fields only and do not provide automatic data
+transformation.
 
 ## Frozen public surface
 
@@ -62,7 +69,7 @@ scan, an ID lookup, or a secondary-index candidate.
 
 `PublicTransaction` is tied to a mutable engine handle. Its document reads see
 its own staged writes. A successful `commit` atomically publishes staged
-operations according to the V2-V4 transaction protocol; `rollback` and drop
+operations according to the V2-V5 transaction protocol; `rollback` and drop
 discard them. Both methods consume the transaction, so a completed transaction
 cannot be reused, committed twice, or rolled back afterwards through this
 contract. A failed mutation leaves the transaction's previous staged state in
@@ -89,6 +96,7 @@ path rather than being parsed or treated as a known code.
 | Stable code | Meaning |
 | --- | --- |
 | `io` | I/O or OS-provided randomness failure. |
+| `outcome_unknown` | A write may have committed; reopen and inspect state before retrying. |
 | `locked`, `read_only` | Handle or writer access state prevents the operation. |
 | `recovery_required` | Writable recovery is required before a read-only open. |
 | `corrupt_format`, `integrity_failure` | Malformed bytes or a failed semantic/checksum invariant. |
@@ -114,7 +122,8 @@ V1 guarantees these known capability names and values for the embedded engine:
 | `projections` | supported | Owned document-aware projections. |
 | `array_contains` | supported | Direct array-element query semantics. |
 | `field_updates` | supported | Set, unset, increment and decrement operations. |
-| `transactions` | supported | V2--V4 transaction APIs under the documented one-writer model. |
+| `transactions` | supported | V2–V5 transaction APIs under the documented one-writer model. |
+| `collection_schemas` | supported | Optional durable top-level collection schemas on V5; V1–V4 operations require an explicit V5 copy. |
 | `durable_request_deduplication` | unsupported | Request IDs are correlation only, not idempotency keys. |
 
 `Capabilities::supports` returns `Some(true)` or `Some(false)` for these known

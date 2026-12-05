@@ -1,4 +1,4 @@
-# Storage formats: versions 1, 2, 3, and 4
+# Storage formats: versions 1 through 5
 
 This document describes the first SeaWorld file format. It is a custom format, not a serialization dump of Java objects. Integer widths, byte order, lengths, tags, and checksums are encoded explicitly. A version change or incompatible feature requires a version bump or a documented feature flag.
 
@@ -38,7 +38,7 @@ Records are appended in order. Each block has a 20-byte prefix, a payload, and a
 
 All integers in the file are big-endian. The total block length is limited to 17 MiB, allowing a document payload of up to 16 MiB plus its record metadata. Record payloads use explicit field encodings. Documents use tagged values and length-prefixed UTF-8/binary values. Object keys are encoded in sorted order for deterministic output. The decoder rejects trailing payload bytes, invalid tags, invalid UTF-8, out-of-range lengths, duplicate object keys, and nesting over the configured limit.
 
-The `block size` field establishes a storage sizing unit for this early format. Version 1 has no page allocator, page directory, B-tree, or fixed-page layout; records may span the nominal block boundary. A later page-based format will need a versioned migration or a new file format rather than silently reinterpreting version 1.
+The `block size` field establishes a storage sizing unit for this early format. Version 1 has no page allocator, page directory, B-tree, or fixed-page layout; records may span the nominal block boundary. Later formats add versioned record types without reinterpreting version 1.
 
 ## Version 2 transaction records
 
@@ -60,13 +60,38 @@ Index-definition records remain standalone records outside transactions. Their o
 
 ## Version 4 persistent index pages
 
-V4 keeps the V3 header, transaction grammar, version watermark, and V1-V3 replay compatibility. New `Database::create` files use version `4`. Record kind 10 is `INDEX_PAGE`; kind 11 is `INDEX_ROOT`. Index creation appends standalone page records and then a standalone index-definition record that includes its root page ID and generation. Page records have a per-page checksum in addition to the enclosing record checksum.
+V4 keeps the V3 header, transaction grammar, version watermark, and V1–V3 replay compatibility. `Database::create_v4` explicitly creates version `4`; new `Database::create` files now use V5. Record kind 10 is `INDEX_PAGE`; kind 11 is `INDEX_ROOT`. Index creation appends standalone page records and then a standalone index-definition record that includes its root page ID and generation. Page records have a per-page checksum in addition to the enclosing record checksum.
 
 A V4 page payload is exactly 4,096 explicitly encoded bytes: `SWIP` magic; page version; leaf/internal page type; zero flags; page ID; index ID; generation; key count; payload length; zero reserved bytes; encoded payload; zero padding; and CRC32C in the final four bytes. Leaf entries store typed scalar keys and positive document IDs. Internal entries store child page IDs and typed separator keys. Page IDs and references are bounded; no Rust struct layout is written directly to disk. See [persistent index storage](index-storage.md) for validation and ordering rules.
 
 Within a V4 transaction, each kind-10 record carries the transaction ID plus one page, and each kind-11 record carries the transaction ID, index ID, new root ID, and generation. The batch order is begin, document mutations, COW pages, root publications, commit. Recovery publishes none of an incomplete batch. The matching commit marker publishes documents and roots together. Pages written without a root (for example after an index-create interruption) remain unreachable. Old COW pages are also retained until compaction.
 
 V4 replay loads index leaf entries from persisted roots and verifies that every referenced document and key is consistent. V2/V3 index entries continue to rebuild from committed documents. V4 does not add a page free-list or immediate page reclamation. `write_v4_compacted_copy` builds fresh pages in a non-overwriting compacted copy and preserves the MVCC version watermark.
+
+## Version 5 collection schemas
+
+V5 keeps the V4 header, transaction grammar, MVCC watermark, and persistent
+index representation. New `Database::create` files use version `5`; explicit
+`Database::create_v4` remains available for compatibility tooling. Record kind
+12 is `COLLECTION_SCHEMA` and is valid only inside a V5 transaction. Its
+transaction payload is the positive collection ID, a bounded schema-definition
+length, and the schema bytes. The outer record sequence and CRC32C continue to
+cover the complete record, including the transaction ID.
+
+The schema definition encodes a positive `u64` schema version, an unknown-field
+policy, and up to 128 lexically ordered top-level field rules. Each rule stores
+its UTF-8 field name, value-type tag, required/nullable flags, and optional
+numeric, length, or exact signed-integer bounds. Definitions are deterministic
+and at most 64 KiB; names are at most 255 UTF-8 bytes. Unknown flags/types,
+duplicate or out-of-order fields, invalid ranges, non-finite numeric bounds,
+truncation, and trailing bytes fail integrity validation.
+
+Schema records are mutations in the same begin/commit batch as document
+changes. Replay validates the completed projected collection state before
+publishing any part of the batch. An incomplete transaction exposes neither
+the new documents nor the new schema. V1–V4 grammars are unchanged and remain
+schema-less; an explicit V5 compacted copy is required before publishing
+schemas. V5 does not define nested constraints or automatic field transforms.
 
 ## Checksums and recovery
 
@@ -76,11 +101,11 @@ If the final block prefix or declared block is cut off by end-of-file, a writabl
 
 V1 mutations append one operation block and call `File::sync_all()` before updating the in-memory view. V2 commits append a contiguous begin/mutation/commit batch and synchronize it before updating memory. If a process dies after a complete V2 commit marker reaches the file but before the caller receives success, the transaction may be present after reopen. Rust's `sync_all` asks the OS to synchronize file content and metadata, corresponding to the Java reference's `FileChannel.force(true)` at the file level. On Unix, creation also synchronizes the parent directory; the portable Rust standard library has no directory-sync API on Windows. Filesystem, device, and OS guarantees still need platform-specific testing; process-kill tests do not simulate power loss.
 
-The Rust test-only `crash-test` feature enables a separate `crash_writer` process with termination points before and during legacy appends, V2/V3/V4 transaction boundaries, V4 page writes and root publication, and suffix recovery. The feature is disabled in release builds unless explicitly requested. Process-kill tests do not simulate an OS crash, power loss, or storage-device cache failure.
+The Rust test-only `crash-test` feature enables a separate `crash_writer` process with termination points before and during legacy appends, V2–V5 transaction boundaries, V4 page writes and root publication, V5 schema/document migration, and suffix recovery. The feature is disabled in release builds unless explicitly requested. Process-kill tests do not simulate an OS crash, power loss, or storage-device cache failure.
 
 ## Compacted copies
 
-`write_compacted_copy` writes a new file in the source version. For V2-V4 sources it retains committed live documents, index definitions, and the document-ID high-water mark; for V1 sources it preserves the legacy V1 grammar. `write_v2_compacted_copy`, `write_v3_compacted_copy`, and `write_v4_compacted_copy` explicitly select a target version. V3/V4 compaction is rejected while snapshots are active. V4 compaction rebuilds current B+Tree roots, dropping obsolete pages from the destination. Compaction preserves the database UUID and live collection/document IDs and starts a fresh record sequence. The open source remains unchanged. The engine writes and synchronizes a same-directory temporary file, then publishes it through a no-overwrite hard link and synchronizes the directory where supported. The destination filesystem must support hard links. There is no in-place replacement or automatic path switch; the caller explicitly opens the new file and decides when to retire the old one.
+`write_compacted_copy` writes a new file in the source version. For V2–V5 sources it retains committed live documents, index definitions, and the document-ID high-water mark; V5 sources also retain schemas. For V1 sources it preserves the legacy V1 grammar. `write_v2_compacted_copy` through `write_v5_compacted_copy` explicitly select a target version. V3–V5 compaction is rejected while snapshots are active. V4/V5 compaction rebuilds current B+Tree roots, dropping obsolete pages from the destination. Compaction preserves the database UUID and live collection/document IDs and starts a fresh record sequence. The open source remains unchanged. The engine writes and synchronizes a same-directory temporary file, then publishes it through a no-overwrite hard link and synchronizes the directory where supported. The destination filesystem must support hard links. There is no in-place replacement or automatic path switch; the caller explicitly opens the new file and decides when to retire the old one.
 
 ## Format evolution
 

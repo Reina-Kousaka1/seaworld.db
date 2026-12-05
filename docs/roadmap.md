@@ -1,7 +1,7 @@
 # Roadmap
 
 SeaWorld DB's package and public Rust API are frozen at `1.0.0`. The supported
-on-disk compatibility window is V1--V4, with V4 used for newly created
+on-disk compatibility window is V1–V5, with V5 used for newly created
 databases. This does not extend the documented power-loss, platform, SQL, or
 distributed-system guarantees.
 
