@@ -129,7 +129,7 @@ fn schema_migration_and_document_update_recover_as_one_atomic_commit() {
             !kill_writer_mode(&temp, point, "--schema-migration").success(),
             "process should stop at {point}"
         );
-        let mut recovered = Database::open(temp.path()).unwrap();
+        let recovered = Database::open(temp.path()).unwrap();
         let id = DocumentId::new(1).unwrap();
         let document = recovered.get("members", id).unwrap().unwrap();
         if committed {
