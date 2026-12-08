@@ -208,9 +208,28 @@ impl Database {
         database_id: [u8; 16],
         format_version: u16,
     ) -> Result<Self> {
+        Self::create_with_identity_reservation(path, database_id, format_version, true)
+    }
+
+    fn create_compaction_copy(
+        path: &Path,
+        database_id: [u8; 16],
+        format_version: u16,
+    ) -> Result<Self> {
+        // This private temporary copy is built while its source handle is open;
+        // it is never exposed as a second writable store.
+        Self::create_with_identity_reservation(path, database_id, format_version, false)
+    }
+
+    fn create_with_identity_reservation(
+        path: &Path,
+        database_id: [u8; 16],
+        format_version: u16,
+        reserve_database_identity: bool,
+    ) -> Result<Self> {
         let path = absolute_path(path)?;
-        // Keep path-based exclusion around create_new, then retain a lock keyed
-        // to the physical file identity for the lifetime of the writer handle.
+        // Keep path-based exclusion around create_new, then retain a stable
+        // database-identity lock for the writer handle's lifetime.
         let writer_lock = acquire_writer_lock(&path)?;
         let mut file = OpenOptions::new()
             .read(true)
@@ -218,7 +237,11 @@ impl Database {
             .create_new(true)
             .open(&path)?;
         file.lock()?;
-        let identity_writer_lock = acquire_file_identity_writer_lock(&file)?;
+        let identity_writer_lock = if reserve_database_identity {
+            Some(acquire_database_identity_writer_lock(&database_id)?)
+        } else {
+            None
+        };
 
         let header = format::encode_header_version(database_id, format_version);
         file.write_all(&header)?;
@@ -230,7 +253,7 @@ impl Database {
             path,
             file,
             Some(writer_lock),
-            Some(identity_writer_lock),
+            identity_writer_lock,
             true,
             database_id,
             format_version,
@@ -262,7 +285,7 @@ impl Database {
         let mut header = [0_u8; HEADER_SIZE];
         file.read_exact(&mut header)?;
         let decoded = format::decode_header(&header)?;
-        let identity_writer_lock = acquire_file_identity_writer_lock(&file)?;
+        let identity_writer_lock = acquire_database_identity_writer_lock(&decoded.database_id)?;
         let mut database = Self::new(
             path,
             file,
@@ -2324,7 +2347,7 @@ impl Database {
         let temporary = temporary_sibling_path(&target)?;
         let write_result = (|| -> Result<()> {
             let mut copy =
-                Self::create_with_identity(&temporary, self.database_id, target_version)?;
+                Self::create_compaction_copy(&temporary, self.database_id, target_version)?;
             crash_pause_if("compaction_after_create");
             let mut collections: Vec<_> = self
                 .collection_names_by_id
@@ -4508,37 +4531,11 @@ fn acquire_writer_lock(path: &Path) -> Result<File> {
     }
 }
 
-fn acquire_file_identity_writer_lock(database: &File) -> Result<File> {
-    let metadata = database.metadata()?;
-    #[cfg(unix)]
-    let identity = {
-        use std::os::unix::fs::MetadataExt;
-        format!("unix-{}-{}", metadata.dev(), metadata.ino())
-    };
-    #[cfg(windows)]
-    let identity = {
-        use std::os::windows::fs::MetadataExt;
-        let volume = metadata.volume_serial_number().ok_or_else(|| {
-            Error::Io(std::io::Error::other(
-                "database volume identity is unavailable",
-            ))
-        })?;
-        let index = metadata.file_index().ok_or_else(|| {
-            Error::Io(std::io::Error::other(
-                "database file identity is unavailable",
-            ))
-        })?;
-        format!("windows-{volume}-{index}")
-    };
-    #[cfg(not(any(unix, windows)))]
-    let identity = {
-        let _ = metadata;
-        return Err(Error::Io(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "single-writer identity locks are unsupported on this platform",
-        )));
-    };
-
+fn acquire_database_identity_writer_lock(database_id: &[u8; 16]) -> Result<File> {
+    let identity: String = database_id
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let lock_directory = std::env::temp_dir().join("seaworld-db-writer-locks");
     ensure_private_lock_directory(&lock_directory)?;
     let lock_path = lock_directory.join(format!("{identity}.lock"));

@@ -39,7 +39,17 @@ impl Drop for TempDir {
 }
 
 fn schema_v1() -> CollectionSchema {
-    CollectionSchema::new(1, false)
+    schema_with_version(1)
+}
+
+fn schema_v2() -> CollectionSchema {
+    schema_with_version(2)
+        .with_field("active", FieldConstraint::new(FieldType::Bool).required())
+        .unwrap()
+}
+
+fn schema_with_version(version: u64) -> CollectionSchema {
+    CollectionSchema::new(version, false)
         .unwrap()
         .with_field(
             "name",
@@ -56,12 +66,6 @@ fn schema_v1() -> CollectionSchema {
                 .integer_range(Some(0), Some(1_000_000))
                 .unwrap(),
         )
-        .unwrap()
-}
-
-fn schema_v2() -> CollectionSchema {
-    schema_v1()
-        .with_field("active", FieldConstraint::new(FieldType::Bool).required())
         .unwrap()
 }
 
@@ -148,8 +152,12 @@ fn schema_publication_validates_writes_and_survives_reopen_and_compaction() {
         reopened.update("accounts", alice, member("Alice", -5)),
         Err(Error::ConstraintViolation(_))
     ));
+    let mut migration = reopened.begin_transaction().unwrap();
+    migration
+        .set_collection_schema("accounts", schema_v2())
+        .unwrap();
     assert!(
-        reopened
+        migration
             .update(
                 "accounts",
                 alice,
@@ -157,9 +165,7 @@ fn schema_publication_validates_writes_and_survives_reopen_and_compaction() {
             )
             .unwrap()
     );
-    reopened
-        .set_collection_schema("accounts", schema_v2())
-        .unwrap();
+    migration.commit().unwrap();
     assert_eq!(
         reopened
             .collection_schema("accounts")

@@ -68,13 +68,17 @@ transaction creation for diagnostics; it is `None` for V2.
 
 The current engine still permits one writer only. On writable open, a
 non-blocking OS lock is acquired on the database file while it is inspected,
-then a second lock keyed by physical file identity is retained for the
+then a second lock keyed by the database UUID is retained for the
 writer-handle lifetime. This catches alternate names for the same file,
-including hard links in different directories, which would otherwise use
-different path sidecars. Identity locks live in a private directory under the
-current user's system temporary directory; processes accessing the same file
-must therefore share that temporary-directory namespace. A conflicting writer
-returns `Locked` instead of waiting for the first handle to close.
+including hard links in different directories, and copied files that preserve
+the same database UUID. These would otherwise use different path sidecars.
+Identity locks live in a private directory under the current user's system
+temporary directory; processes accessing the same database identity must
+therefore share that temporary-directory namespace. A conflicting writer
+returns `Locked` instead of waiting for the first handle to close. Internal
+compaction writes its unpublished temporary copy without a second UUID
+reservation because the source writer already owns that identity; the
+temporary handle is private to the verified compaction operation.
 `Transaction` owns an exclusive mutable
 borrow of `Database` until it commits or rolls back.
 Consequently SeaWorld has no overlapping writer transactions from which to

@@ -69,7 +69,7 @@ A potential future WiredTiger backend and its unresolved responsibility boundari
 
 ## Concurrency and ownership
 
-One exclusive writer handle and any fixed read-only handles are supported. The writer lock is keyed by physical file identity so hard-link aliases cannot create a second writer; cooperating processes must share the per-user temporary-directory lock namespace. Readers replay under a shared commit lock and then keep an in-memory view. V3 snapshots held by the writer retain a stable in-process view across commits. Lock enforcement is platform-dependent; another program may still modify the file outside SeaWorld's locking protocol. No isolation level beyond snapshot reads is promised. A future server can own one engine handle and schedule requests over a protocol without moving network concerns into storage code.
+One exclusive writer handle and any fixed read-only handles are supported. A retained lock keyed by database UUID prevents a hard-link alias or copied file with the same identity from opening a second writer; cooperating processes must share the per-user temporary-directory lock namespace. Readers replay under a shared commit lock and then keep an in-memory view. V3 snapshots held by the writer retain a stable in-process view across commits. Lock enforcement is platform-dependent; another program may still modify the file outside SeaWorld's locking protocol. No isolation level beyond snapshot reads is promised. A future server can own one engine handle and schedule requests over a protocol without moving network concerns into storage code.
 
 ## Adaptive optimization foundation
 

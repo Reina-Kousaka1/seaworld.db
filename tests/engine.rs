@@ -911,6 +911,26 @@ fn hard_link_alias_cannot_open_a_second_writer() {
 }
 
 #[test]
+fn copied_database_identity_cannot_open_a_second_writer() {
+    let temp = TempDatabase::new();
+    let database = Database::create(&temp.path).unwrap();
+    let copy = temp.path.with_extension("copy.seaworld.db");
+    fs::copy(&temp.path, &copy).unwrap();
+
+    assert!(matches!(Database::open(&copy), Err(Error::Locked)));
+    database.close().unwrap();
+
+    Database::open(&copy).unwrap().close().unwrap();
+    fs::remove_file(&copy).unwrap();
+    let mut copy_lock = copy.as_os_str().to_os_string();
+    copy_lock.push(".writer.lock");
+    let copy_lock = PathBuf::from(copy_lock);
+    if copy_lock.exists() {
+        fs::remove_file(copy_lock).unwrap();
+    }
+}
+
+#[test]
 fn non_finite_float_values_are_rejected() {
     assert!(Value::floating(f64::NAN).is_err());
     let temp = TempDatabase::new();
