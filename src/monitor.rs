@@ -578,7 +578,7 @@ fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>, MonitorError>
         ))
 }
 
-fn read_tls_file(path: &Path, private_key: bool) -> Result<Vec<u8>, MonitorError> {
+fn read_tls_file(path: &Path, _private_key: bool) -> Result<Vec<u8>, MonitorError> {
     let file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -587,7 +587,7 @@ fn read_tls_file(path: &Path, private_key: bool) -> Result<Vec<u8>, MonitorError
         ));
     }
     #[cfg(unix)]
-    if private_key && metadata.permissions().mode() & 0o077 != 0 {
+    if _private_key && metadata.permissions().mode() & 0o077 != 0 {
         return Err(MonitorError::InvalidConfiguration(
             "private key file permissions expose it to group or other users",
         ));
