@@ -65,7 +65,7 @@ fn shell_inspection_check_backup_and_restore_smoke() {
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("SeaWorld DB"));
-    assert!(stdout.contains("Format Version: 4"));
+    assert!(stdout.contains("Format Version: 5"));
     assert!(stdout.contains("COLLECTION users"));
     assert!(stdout.contains("Ada"));
 
