@@ -967,7 +967,8 @@ fn write_frame(writer: &mut impl Write, body: &[u8]) -> Result<(), MonitorError>
 mod tests {
     use super::*;
     use rcgen::{
-        BasicConstraints, Certificate, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+        BasicConstraints, Certificate, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose,
+        IsCa, KeyPair,
     };
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -1020,7 +1021,7 @@ mod tests {
         fingerprint: String,
     }
 
-    fn identity(ca: &Certificate, ca_key: &KeyPair, server: bool) -> TestIdentity {
+    fn identity(ca: &CertifiedIssuer<'_, KeyPair>, server: bool) -> TestIdentity {
         let key = KeyPair::generate().expect("generate synthetic test key");
         let mut params = CertificateParams::new(if server {
             vec!["localhost".to_owned()]
@@ -1034,7 +1035,7 @@ mod tests {
             ExtendedKeyUsagePurpose::ClientAuth
         }];
         let cert = params
-            .signed_by(&key, ca, ca_key)
+            .signed_by(&key, ca)
             .expect("sign synthetic test certificate");
         let der = cert.der();
         let fingerprint = client_certificate_fingerprint(der.as_ref());
@@ -1049,17 +1050,16 @@ mod tests {
         let ca_key = KeyPair::generate().expect("generate synthetic CA key");
         let mut ca_params = CertificateParams::default();
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let ca = ca_params.self_signed(&ca_key).expect("create synthetic CA");
-        let server = identity(&ca, &ca_key, true);
-        let client = identity(&ca, &ca_key, false);
-        let other_client = identity(&ca, &ca_key, false);
+        let ca = CertifiedIssuer::self_signed(ca_params, ca_key).expect("create synthetic CA");
+        let server = identity(&ca, true);
+        let client = identity(&ca, false);
+        let other_client = identity(&ca, false);
         let rogue_ca_key = KeyPair::generate().expect("generate separate test CA key");
         let mut rogue_ca_params = CertificateParams::default();
         rogue_ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let rogue_ca = rogue_ca_params
-            .self_signed(&rogue_ca_key)
+        let rogue_ca = CertifiedIssuer::self_signed(rogue_ca_params, rogue_ca_key)
             .expect("create separate test CA");
-        let rogue_client = identity(&rogue_ca, &rogue_ca_key, false);
+        let rogue_client = identity(&rogue_ca, false);
         fs::write(files.path("ca.pem"), ca.pem()).expect("write synthetic CA");
         fs::write(files.path("server.pem"), server.cert.pem()).expect("write server certificate");
         files.write_private_key("server-key.pem", server.key.serialize_pem());
@@ -1099,8 +1099,8 @@ mod tests {
             address,
             server_name: "localhost".into(),
             server_ca_bundle: files.path("ca.pem"),
-            client_certificate_chain: files.path(format!("{identity_prefix}.pem")),
-            client_private_key: files.path(format!("{identity_prefix}-key.pem")),
+            client_certificate_chain: files.path(&format!("{identity_prefix}.pem")),
+            client_private_key: files.path(&format!("{identity_prefix}-key.pem")),
             connect_timeout: Duration::from_millis(500),
             io_timeout: Duration::from_millis(500),
             attempts: 1,
@@ -1313,12 +1313,12 @@ mod tests {
         fs::write(&path, b"synthetic-key").expect("write synthetic private key");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
             .expect("restrict test key permissions");
-        assert!(open_bounded(&path, true).is_ok());
+        assert!(read_tls_file(&path, true).is_ok());
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640))
             .expect("relax test key permissions");
         assert!(matches!(
-            open_bounded(&path, true),
+            read_tls_file(&path, true),
             Err(MonitorError::InvalidConfiguration(_))
         ));
     }

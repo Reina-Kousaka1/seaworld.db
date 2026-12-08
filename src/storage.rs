@@ -3947,7 +3947,7 @@ impl<'database> Transaction<'database> {
             return Err(Error::OutcomeUnknown(Box::new(result.unwrap_err())));
         }
         let mut observer = database.optimization_observer.borrow_mut();
-        for collection in successful_compare_and_sets {
+        for (collection, _document_id) in successful_compare_and_sets {
             observer.record_committed_compare_and_set(collection);
         }
         Ok(())
