@@ -3605,7 +3605,7 @@ fn decode_staged_operation(record_type: RecordType, payload: &[u8]) -> Result<St
             }
             let schema_bytes = input.bytes_exact(schema_length as usize, "schema definition")?;
             input.finish("schema record")?;
-            let schema = crate::CollectionSchema::decode(schema_bytes)?;
+            let schema = crate::CollectionSchema::decode(&schema_bytes)?;
             Ok(StagedOperation::CollectionSchema {
                 collection_id,
                 schema,
