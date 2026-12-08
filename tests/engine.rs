@@ -118,7 +118,7 @@ fn create_database_writes_a_valid_64_byte_header() {
     assert_eq!(fs::metadata(&temp.path).unwrap().len(), 64);
     assert_eq!(&fs::read(&temp.path).unwrap()[..8], b"SWDB\r\n\x1a\n");
     assert_ne!(database_id, [0; 16]);
-    assert_eq!(fs::read(&temp.path).unwrap()[8..10], 4_u16.to_be_bytes());
+    assert_eq!(fs::read(&temp.path).unwrap()[8..10], 5_u16.to_be_bytes());
 }
 
 #[test]
@@ -868,10 +868,9 @@ fn one_process_cannot_open_a_second_writer() {
 fn hard_link_alias_cannot_open_a_second_writer() {
     let temp = TempDatabase::new();
     let database = Database::create(&temp.path).unwrap();
-    let alias = temp.path.with_file_name(format!(
-        "{}.alias",
-        temp.path.file_name().unwrap().to_string_lossy()
-    ));
+    let alias_directory = temp.path.with_extension("alias-directory");
+    fs::create_dir(&alias_directory).unwrap();
+    let alias = alias_directory.join("database.alias");
     fs::hard_link(&temp.path, &alias).expect("create same-volume hard-link test alias");
 
     let alias_for_thread = alias.clone();
@@ -904,7 +903,11 @@ fn hard_link_alias_cannot_open_a_second_writer() {
     fs::remove_file(&alias).unwrap();
     let mut alias_lock = alias.as_os_str().to_os_string();
     alias_lock.push(".writer.lock");
-    fs::remove_file(PathBuf::from(alias_lock)).unwrap();
+    let alias_lock = PathBuf::from(alias_lock);
+    if alias_lock.exists() {
+        fs::remove_file(alias_lock).unwrap();
+    }
+    fs::remove_dir(alias_directory).unwrap();
 }
 
 #[test]

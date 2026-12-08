@@ -66,12 +66,16 @@ condition is evaluated against the transaction's staged view, so read-your-own
 writes apply. `snapshot_version` exposes the V3/V4 committed version visible at
 transaction creation for diagnostics; it is `None` for V2.
 
-The current engine still permits one writer only: the writer sidecar lock
-excludes a second cooperative writer process using the same normalized path.
-On writable open, a non-blocking OS lock is also acquired on the database file
-itself. This catches alternate names for the same file (including hard links)
-that would otherwise use different sidecars, and returns `Locked` instead of
-waiting for the first handle to close. `Transaction` owns an exclusive mutable
+The current engine still permits one writer only. On writable open, a
+non-blocking OS lock is acquired on the database file while it is inspected,
+then a second lock keyed by physical file identity is retained for the
+writer-handle lifetime. This catches alternate names for the same file,
+including hard links in different directories, which would otherwise use
+different path sidecars. Identity locks live in a private directory under the
+current user's system temporary directory; processes accessing the same file
+must therefore share that temporary-directory namespace. A conflicting writer
+returns `Locked` instead of waiting for the first handle to close.
+`Transaction` owns an exclusive mutable
 borrow of `Database` until it commits or rolls back.
 Consequently SeaWorld has no overlapping writer transactions from which to
 derive read/write or write/write conflict results today. Concurrent `Set`

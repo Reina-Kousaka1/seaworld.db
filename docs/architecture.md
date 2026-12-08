@@ -58,7 +58,7 @@ A potential future WiredTiger backend and its unresolved responsibility boundari
 
 ## Modules
 
-- **Storage engine:** owns file creation/opening, V1–V5 versioned headers, append-only record blocks, bounded reads, checksums, `File::sync_all` calls, an exclusive writer sidecar lock plus shared/exclusive database-file locks, version-aware transaction recovery, and non-overwriting compacted copies.
+- **Storage engine:** owns file creation/opening, V1–V5 versioned headers, append-only record blocks, bounded reads, checksums, `File::sync_all` calls, a writer lock keyed to physical file identity plus shared/exclusive database-file locks, version-aware transaction recovery, and non-overwriting compacted copies.
 - **Document model:** defines null, boolean, signed 64-bit integer, finite floating point, UTF-8 string, binary, array, and object values. Nested objects and arrays are ordinary values, not a SQL-only feature. V5 optionally persists and enforces versioned top-level collection schemas; see the [schema compatibility assessment](schema-assessment.md).
 - **Collections:** group documents and persist collection metadata. Document IDs are stable, positive 64-bit identifiers within a database.
 - **Index engine:** the primary ID map and single-field/unique secondary indexes support equality and range candidates. V2/V3 definitions rebuild entries from documents; V4/V5 store immutable 4 KiB B+Tree pages in the append log and restore in-memory entries from persisted roots. Compound, text, and array-element indexes remain future work.
@@ -69,7 +69,7 @@ A potential future WiredTiger backend and its unresolved responsibility boundari
 
 ## Concurrency and ownership
 
-One exclusive writer handle and any fixed read-only handles are supported. The writer lock prevents a second cooperating writer; readers replay under a shared commit lock and then keep an in-memory view. V3 snapshots held by the writer retain a stable in-process view across commits. Lock enforcement is platform-dependent; another program may still modify the file outside SeaWorld's locking protocol. No isolation level beyond snapshot reads is promised. A future server can own one engine handle and schedule requests over a protocol without moving network concerns into storage code.
+One exclusive writer handle and any fixed read-only handles are supported. The writer lock is keyed by physical file identity so hard-link aliases cannot create a second writer; cooperating processes must share the per-user temporary-directory lock namespace. Readers replay under a shared commit lock and then keep an in-memory view. V3 snapshots held by the writer retain a stable in-process view across commits. Lock enforcement is platform-dependent; another program may still modify the file outside SeaWorld's locking protocol. No isolation level beyond snapshot reads is promised. A future server can own one engine handle and schedule requests over a protocol without moving network concerns into storage code.
 
 ## Adaptive optimization foundation
 

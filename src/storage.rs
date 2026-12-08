@@ -150,6 +150,7 @@ pub struct Database {
     path: PathBuf,
     file: File,
     writer_lock: Option<File>,
+    identity_writer_lock: Option<File>,
     writable: bool,
     database_id: [u8; 16],
     format_version: u16,
@@ -208,6 +209,8 @@ impl Database {
         format_version: u16,
     ) -> Result<Self> {
         let path = absolute_path(path)?;
+        // Keep path-based exclusion around create_new, then retain a lock keyed
+        // to the physical file identity for the lifetime of the writer handle.
         let writer_lock = acquire_writer_lock(&path)?;
         let mut file = OpenOptions::new()
             .read(true)
@@ -215,6 +218,7 @@ impl Database {
             .create_new(true)
             .open(&path)?;
         file.lock()?;
+        let identity_writer_lock = acquire_file_identity_writer_lock(&file)?;
 
         let header = format::encode_header_version(database_id, format_version);
         file.write_all(&header)?;
@@ -226,6 +230,7 @@ impl Database {
             path,
             file,
             Some(writer_lock),
+            Some(identity_writer_lock),
             true,
             database_id,
             format_version,
@@ -257,10 +262,12 @@ impl Database {
         let mut header = [0_u8; HEADER_SIZE];
         file.read_exact(&mut header)?;
         let decoded = format::decode_header(&header)?;
+        let identity_writer_lock = acquire_file_identity_writer_lock(&file)?;
         let mut database = Self::new(
             path,
             file,
             Some(writer_lock),
+            Some(identity_writer_lock),
             true,
             decoded.database_id,
             decoded.version,
@@ -294,6 +301,7 @@ impl Database {
             path,
             file,
             None,
+            None,
             false,
             decoded.database_id,
             decoded.version,
@@ -308,6 +316,7 @@ impl Database {
         path: PathBuf,
         file: File,
         writer_lock: Option<File>,
+        identity_writer_lock: Option<File>,
         writable: bool,
         database_id: [u8; 16],
         format_version: u16,
@@ -316,6 +325,7 @@ impl Database {
             path,
             file,
             writer_lock,
+            identity_writer_lock,
             writable,
             database_id,
             format_version,
@@ -2450,11 +2460,15 @@ impl Database {
         } else {
             Ok(())
         };
-        let unlock_result = self.writer_lock.as_ref().map_or(Ok(()), File::unlock);
-        match (sync_result, unlock_result) {
-            (Err(error), _) => Err(Error::Io(error)),
-            (Ok(()), Err(error)) => Err(Error::Io(error)),
-            (Ok(()), Ok(())) => Ok(()),
+        let writer_unlock_result = self.writer_lock.as_ref().map_or(Ok(()), File::unlock);
+        let identity_unlock_result = self
+            .identity_writer_lock
+            .as_ref()
+            .map_or(Ok(()), File::unlock);
+        match (sync_result, writer_unlock_result, identity_unlock_result) {
+            (Err(error), _, _) => Err(Error::Io(error)),
+            (Ok(()), Err(error), _) | (Ok(()), Ok(()), Err(error)) => Err(Error::Io(error)),
+            (Ok(()), Ok(()), Ok(())) => Ok(()),
         }
     }
 
@@ -4492,6 +4506,96 @@ fn acquire_writer_lock(path: &Path) -> Result<File> {
         Err(TryLockError::WouldBlock) => Err(Error::Locked),
         Err(TryLockError::Error(error)) => Err(Error::Io(error)),
     }
+}
+
+fn acquire_file_identity_writer_lock(database: &File) -> Result<File> {
+    let metadata = database.metadata()?;
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        format!("unix-{}-{}", metadata.dev(), metadata.ino())
+    };
+    #[cfg(windows)]
+    let identity = {
+        use std::os::windows::fs::MetadataExt;
+        let volume = metadata.volume_serial_number().ok_or_else(|| {
+            Error::Io(std::io::Error::other(
+                "database volume identity is unavailable",
+            ))
+        })?;
+        let index = metadata.file_index().ok_or_else(|| {
+            Error::Io(std::io::Error::other(
+                "database file identity is unavailable",
+            ))
+        })?;
+        format!("windows-{volume}-{index}")
+    };
+    #[cfg(not(any(unix, windows)))]
+    let identity = {
+        let _ = metadata;
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "single-writer identity locks are unsupported on this platform",
+        )));
+    };
+
+    let lock_directory = std::env::temp_dir().join("seaworld-db-writer-locks");
+    ensure_private_lock_directory(&lock_directory)?;
+    let lock_path = lock_directory.join(format!("{identity}.lock"));
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err(Error::Locked),
+        Err(TryLockError::Error(error)) => Err(Error::Io(error)),
+    }
+}
+
+#[cfg(unix)]
+fn ensure_private_lock_directory(path: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(Error::Io(error)),
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "database writer-lock directory is not private",
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ensure_private_lock_directory(path: &Path) -> Result<()> {
+    match fs::create_dir(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(Error::Io(error)),
+    }
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "database writer-lock path is not a directory",
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn ensure_private_lock_directory(_path: &Path) -> Result<()> {
+    Err(Error::Io(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "database writer-lock directories are unsupported on this platform",
+    )))
 }
 
 fn random_database_id() -> Result<[u8; 16]> {
