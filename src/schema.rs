@@ -122,25 +122,25 @@ impl FieldConstraint {
             };
         }
 
-        let matches_type = match (self.value_type, value) {
+        let matches_type = matches!(
+            (self.value_type, value),
             (FieldType::Bool, Value::Bool(_))
-            | (FieldType::Integer, Value::Integer(_))
-            | (FieldType::Float, Value::Float(_))
-            | (FieldType::String, Value::String(_))
-            | (FieldType::Binary, Value::Binary(_))
-            | (FieldType::Array, Value::Array(_))
-            | (FieldType::Object, Value::Object(_)) => true,
-            (FieldType::Number, Value::Integer(_) | Value::Float(_)) => true,
-            _ => false,
-        };
+                | (FieldType::Integer, Value::Integer(_))
+                | (FieldType::Float, Value::Float(_))
+                | (FieldType::String, Value::String(_))
+                | (FieldType::Binary, Value::Binary(_))
+                | (FieldType::Array, Value::Array(_))
+                | (FieldType::Object, Value::Object(_))
+                | (FieldType::Number, Value::Integer(_) | Value::Float(_))
+        );
         if !matches_type {
             return Err(schema_violation(field, "value has the wrong type"));
         }
 
-        if let Value::Float(number) = value {
-            if !number.is_finite() {
-                return Err(schema_violation(field, "number must be finite"));
-            }
+        if let Value::Float(number) = value
+            && !number.is_finite()
+        {
+            return Err(schema_violation(field, "number must be finite"));
         }
         let outside_numeric_range = match value {
             Value::Integer(number) => {
@@ -174,15 +174,14 @@ impl FieldConstraint {
             Value::Object(value) => Some(value.len()),
             _ => None,
         };
-        if let Some(length) = length {
-            if self.min_length.is_some_and(|min| length < min as usize)
-                || self.max_length.is_some_and(|max| length > max as usize)
-            {
-                return Err(schema_violation(
-                    field,
-                    "value length is outside its allowed range",
-                ));
-            }
+        if let Some(length) = length
+            && (self.min_length.is_some_and(|min| length < min as usize)
+                || self.max_length.is_some_and(|max| length > max as usize))
+        {
+            return Err(schema_violation(
+                field,
+                "value length is outside its allowed range",
+            ));
         }
         Ok(())
     }
@@ -251,17 +250,16 @@ impl CollectionSchema {
                 None => {}
             }
         }
-        if !self.allow_unknown_fields {
-            if let Some(name) = document
+        if !self.allow_unknown_fields
+            && let Some(name) = document
                 .fields()
                 .keys()
                 .find(|name| !self.fields.contains_key(*name))
-            {
-                return Err(schema_violation(
-                    name,
-                    "field is not declared in the schema",
-                ));
-            }
+        {
+            return Err(schema_violation(
+                name,
+                "field is not declared in the schema",
+            ));
         }
         Ok(())
     }

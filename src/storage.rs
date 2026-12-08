@@ -2375,10 +2375,10 @@ impl Database {
                     }
                     transaction.commit()?;
                 }
-                if target_version >= COLLECTION_SCHEMA_FORMAT_VERSION {
-                    if let Some(schema) = &source_collection.schema {
-                        copy.set_collection_schema(name, schema.clone())?;
-                    }
+                if target_version >= COLLECTION_SCHEMA_FORMAT_VERSION
+                    && let Some(schema) = &source_collection.schema
+                {
+                    copy.set_collection_schema(name, schema.clone())?;
                 }
             }
 
@@ -3942,9 +3942,9 @@ impl<'database> Transaction<'database> {
             }
             Ok(())
         });
-        if result.is_err() {
+        if let Err(error) = result {
             database.write_failed = true;
-            return Err(Error::OutcomeUnknown(Box::new(result.unwrap_err())));
+            return Err(Error::OutcomeUnknown(Box::new(error)));
         }
         let mut observer = database.optimization_observer.borrow_mut();
         for (collection, _document_id) in successful_compare_and_sets {
@@ -4023,10 +4023,10 @@ impl<'database> Transaction<'database> {
                 }
             }
             for staged in self.overlay.values() {
-                if staged.collection_id == *collection_id {
-                    if let Some(document) = &staged.document {
-                        schema.validate(document)?;
-                    }
+                if staged.collection_id == *collection_id
+                    && let Some(document) = &staged.document
+                {
+                    schema.validate(document)?;
                 }
             }
         }

@@ -1,5 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
 use seaworld_db::{CollectionSchema, Database, Document, Error, FieldConstraint, FieldType, Value};
+
+static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(1);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> io::Result<Self> {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let sequence = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "seaworld-schema-{}-{timestamp}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 fn schema_v1() -> CollectionSchema {
     CollectionSchema::new(1, false)
@@ -57,7 +94,7 @@ fn member(name: &str, balance: i64) -> Document {
 
 #[test]
 fn schema_publication_validates_writes_and_survives_reopen_and_compaction() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = TempDir::new().unwrap();
     let path = directory.path().join("schemas.seaworld.db");
     let compacted = directory.path().join("schemas-compacted.seaworld.db");
     let mut database = Database::create(&path).unwrap();
@@ -148,7 +185,7 @@ fn schema_publication_validates_writes_and_survives_reopen_and_compaction() {
 
 #[test]
 fn backup_and_restore_preserve_enforced_schema_and_identical_publication_is_a_true_noop() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = TempDir::new().unwrap();
     let path = directory.path().join("source.seaworld.db");
     let backup = directory.path().join("backup.seaworld.db");
     let restored = directory.path().join("restored.seaworld.db");
@@ -189,7 +226,7 @@ fn backup_and_restore_preserve_enforced_schema_and_identical_publication_is_a_tr
 
 #[test]
 fn schema_migration_is_atomic_monotone_and_fails_closed_for_invalid_existing_documents() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = TempDir::new().unwrap();
     let path = directory.path().join("migration.seaworld.db");
     let mut database = Database::create(&path).unwrap();
     database.create_collection("members").unwrap();
@@ -249,7 +286,7 @@ fn schema_migration_is_atomic_monotone_and_fails_closed_for_invalid_existing_doc
 
 #[test]
 fn schema_migration_can_atomically_change_types_and_invalid_projection_is_not_written() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = TempDir::new().unwrap();
     let path = directory.path().join("type-migration.seaworld.db");
     let mut database = Database::create(&path).unwrap();
     database
@@ -315,7 +352,7 @@ fn schema_migration_can_atomically_change_types_and_invalid_projection_is_not_wr
 
 #[test]
 fn legacy_v4_remains_readable_and_schema_requires_an_explicit_v5_copy() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = TempDir::new().unwrap();
     let source = directory.path().join("legacy-v4.seaworld.db");
     let upgraded = directory.path().join("upgraded-v5.seaworld.db");
     let mut database = Database::create_v4(&source).unwrap();
