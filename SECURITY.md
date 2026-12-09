@@ -1,10 +1,9 @@
 # Security policy
 
-SeaWorld DB `v1.0.0` is the project's current stable release line. **SeaWorld
-DB 1.1 Beta** (`v1.1.0-beta`) is the current pre-release; the earlier
-`v1.1.0-beta.1` remains a historical release and is not changed by this
-release. `main` is the primary security-fix target; reports affecting released
-V1 artifacts are also welcome. There are no guaranteed patch windows or
+SeaWorld DB `v1.0.0` is the current stable release. **SeaWorld DB 1.1-RC1** (`1.1.0-rc.1`) identifies the unreleased development build on `main`.
+The published `v1.1.0-beta.1` prerelease remains available for reference.
+`main` is the primary security-fix target; reports affecting released V1
+artifacts are also welcome. There are no guaranteed patch windows or
 response-time commitments.
 
 Stable release status describes the documented public API and compatibility
