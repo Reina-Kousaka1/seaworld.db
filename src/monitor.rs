@@ -433,22 +433,12 @@ impl MonitorClient {
             stream.conn.complete_io(&mut stream.sock)?;
         }
         if stream.conn.alpn_protocol() != Some(b"swdb-monitor/1") {
-            #[cfg(test)]
-            eprintln!(
-                "client negotiated unexpected monitor ALPN: {:?}",
-                stream.conn.alpn_protocol()
-            );
             return Err(MonitorError::InvalidProtocol);
         }
         stream.write_all(request_frame)?;
         stream.flush()?;
         let response = read_frame(&mut stream)?;
-        let decoded = decode_response(&response, operation, request_id);
-        #[cfg(test)]
-        if decoded.is_err() {
-            eprintln!("client received invalid monitor response bytes: {response:?}");
-        }
-        decoded
+        decode_response(&response, operation, request_id)
     }
 }
 
@@ -742,11 +732,6 @@ fn serve_connection(
         return;
     };
     if stream.conn.alpn_protocol() != Some(b"swdb-monitor/1") {
-        #[cfg(test)]
-        eprintln!(
-            "server negotiated unexpected monitor ALPN: {:?}",
-            stream.conn.alpn_protocol()
-        );
         return;
     }
     let Some(certificate) = stream
@@ -884,7 +869,7 @@ fn encode_response_raw(
     body.extend_from_slice(request_id.as_bytes());
     body.push(api_version.len() as u8);
     body.extend_from_slice(api_version);
-    frame(body)
+    Ok(body)
 }
 
 fn decode_response(
