@@ -663,12 +663,20 @@ fn certificate_fingerprint(certificate: &CertificateDer<'_>) -> [u8; 32] {
 fn accept_loop(listener: TcpListener, sender: SyncSender<TcpStream>, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
-            Ok((socket, _)) => match sender.try_send(socket) {
-                Ok(()) => {}
-                Err(TrySendError::Full(socket) | TrySendError::Disconnected(socket)) => {
-                    drop(socket)
+            Ok((socket, _)) => {
+                // Accepted sockets can inherit nonblocking behavior differently
+                // across operating systems. Workers use bounded blocking TLS I/O.
+                if socket.set_nonblocking(false).is_err() {
+                    drop(socket);
+                    continue;
                 }
-            },
+                match sender.try_send(socket) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(socket) | TrySendError::Disconnected(socket)) => {
+                        drop(socket)
+                    }
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(10));
             }
