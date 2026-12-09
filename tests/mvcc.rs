@@ -711,6 +711,7 @@ fn snapshots_and_compaction_preserve_version_and_active_history_rules() {
     ));
     drop(snapshot);
     database.write_compacted_copy(&target.0).unwrap();
+    database.close().unwrap();
 
     let compacted = Database::open(&target.0).unwrap();
     assert_eq!(compacted.get("users", id).unwrap(), Some(&document(2)));
