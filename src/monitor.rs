@@ -429,11 +429,14 @@ impl MonitorClient {
         let connection = ClientConnection::new(Arc::clone(&self.tls), server_name)
             .map_err(|_| MonitorError::Tls)?;
         let mut stream = StreamOwned::new(connection, socket);
-        stream.write_all(request_frame)?;
-        stream.flush()?;
+        while stream.conn.is_handshaking() {
+            stream.conn.complete_io(&mut stream.sock)?;
+        }
         if stream.conn.alpn_protocol() != Some(b"swdb-monitor/1") {
             return Err(MonitorError::InvalidProtocol);
         }
+        stream.write_all(request_frame)?;
+        stream.flush()?;
         let response = read_frame(&mut stream)?;
         decode_response(&response, operation, request_id)
     }
@@ -473,6 +476,7 @@ fn validate_server_config(config: &MonitorServerConfig) -> Result<(), MonitorErr
             "authorized identity count is outside 1..=1024",
         ));
     }
+    parse_fingerprints(&config.authorized_client_fingerprints)?;
     Ok(())
 }
 
