@@ -446,7 +446,7 @@ impl MonitorClient {
         let decoded = decode_response(&response, operation, request_id);
         #[cfg(test)]
         if decoded.is_err() {
-            eprintln!("client received an invalid monitor response frame");
+            eprintln!("client received invalid monitor response bytes: {response:?}");
         }
         decoded
     }
