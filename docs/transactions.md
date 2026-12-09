@@ -79,6 +79,9 @@ returns `Locked` instead of waiting for the first handle to close. Internal
 compaction writes its unpublished temporary copy without a second UUID
 reservation because the source writer already owns that identity; the
 temporary handle is private to the verified compaction operation.
+Read-only handles remain available. Restored or copied generations with the
+same UUID may be opened for writing after the current writer closes; they cannot
+be writable concurrently under this lock namespace.
 `Transaction` owns an exclusive mutable
 borrow of `Database` until it commits or rolls back.
 Consequently SeaWorld has no overlapping writer transactions from which to

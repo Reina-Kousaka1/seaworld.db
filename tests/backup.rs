@@ -143,6 +143,7 @@ fn backup_during_staged_transaction_restores_committed_state_and_watermarks() {
     fs::write(&existing, b"preserve existing target").unwrap();
     assert!(Database::restore_backup(&backup, &existing).is_err());
     assert_eq!(fs::read(&existing).unwrap(), b"preserve existing target");
+    writer.close().unwrap();
     Database::restore_backup(&backup, &restored).unwrap();
     let mut restored_db = Database::open(&restored).unwrap();
     assert_eq!(restored_db.database_id(), identity);
@@ -163,7 +164,6 @@ fn backup_during_staged_transaction_restores_committed_state_and_watermarks() {
         Some(&item(99, "z"))
     );
     compacted_db.close().unwrap();
-    writer.close().unwrap();
 }
 
 fn crc32c(bytes: &[u8]) -> u32 {
