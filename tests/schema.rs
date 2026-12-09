@@ -373,7 +373,7 @@ fn legacy_v4_remains_readable_and_schema_requires_an_explicit_v5_copy() {
     assert_eq!(database.format_version(), 4);
     database.close().unwrap();
 
-    let legacy = Database::open(&source).unwrap();
+    let legacy = Database::open_reader(&source).unwrap();
     assert_eq!(legacy.format_version(), 4);
     assert_eq!(
         legacy.get("members", id).unwrap(),
@@ -386,4 +386,6 @@ fn legacy_v4_remains_readable_and_schema_requires_an_explicit_v5_copy() {
         Some(&member("Kitty", 77))
     );
     assert!(upgraded.collection_schema("members").unwrap().is_none());
+    legacy.close().unwrap();
+    upgraded.close().unwrap();
 }
