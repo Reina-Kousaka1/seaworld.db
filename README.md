@@ -72,7 +72,7 @@ Package, public API, and disk format are versioned separately. Check out the tag
 | Source | Cargo package | Public API | New files | Readable formats |
 | --- | --- | --- | --- | --- |
 | [Stable tag `v1.0.0`](https://github.com/Reina-Kousaka1/seaworld.db/releases/tag/v1.0.0) | `1.0.0` | `1.0.0` | V4 | V1–V4 |
-| Development branch `main`: **SeaWorld DB 1.1-RC1** (unreleased) | `1.1.0-rc.1` | `1.1.0` | V5 | V1–V5 |
+| [**SeaWorld DB 1.1-RC1** (prerelease)](https://github.com/Reina-Kousaka1/seaworld.db/releases/tag/v1.1.0-rc.1) | `1.1.0-rc.1` | `1.1.0` | V5 | V1–V5 |
 
 V5 adds optional persisted collection schemas. Keep a verified backup before trying a newer format. See the [format documentation](docs/storage-format.md) and [compatibility contract](docs/compatibility-contract.md) before upgrading an existing file.
 
