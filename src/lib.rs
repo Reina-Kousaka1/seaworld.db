@@ -13,6 +13,7 @@ mod document;
 mod error;
 mod format;
 mod index;
+pub mod jellylogs;
 #[cfg(feature = "mtls-monitor")]
 pub mod monitor;
 mod mvcc;

@@ -8,18 +8,20 @@ description = "Embedded document database engine"
 
 [dependencies]
 getrandom = "0.4.3"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"], optional = true }
 rustls-pemfile = { version = "2.2.0", optional = true }
-sha2 = { version = "0.10.9", optional = true }
+sha2 = "0.10.9"
 zeroize = { version = "1.9.2", optional = true }
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rcgen = "0.14.10"
+tempfile = "3"
 
 [features]
 crash-test = []
-mtls-monitor = ["dep:rustls", "dep:rustls-pemfile", "dep:sha2", "dep:zeroize"]
+mtls-monitor = ["dep:rustls", "dep:rustls-pemfile", "dep:zeroize"]
 
 [[bin]]
 name = "crash_writer"
