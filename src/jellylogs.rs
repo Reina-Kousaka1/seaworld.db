@@ -6,7 +6,7 @@
 
 use std::{
     fs::{self, OpenOptions},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -233,10 +233,10 @@ impl Writer {
         } else {
             self.stop.store(true, Ordering::Release);
         }
-        if let Ok(mut handle) = self.join.lock() {
-            if let Some(join) = handle.take() {
-                let _ = join.join();
-            }
+        if let Ok(mut handle) = self.join.lock()
+            && let Some(join) = handle.take()
+        {
+            let _ = join.join();
         }
     }
 }
@@ -244,10 +244,10 @@ impl Writer {
 impl Drop for Writer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Ok(handle) = self.join.get_mut() {
-            if let Some(join) = handle.take() {
-                let _ = join.join();
-            }
+        if let Ok(handle) = self.join.get_mut()
+            && let Some(join) = handle.take()
+        {
+            let _ = join.join();
         }
     }
 }
