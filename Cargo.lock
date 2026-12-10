@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "seaworld-db"
-version = "1.1.0-beta"
+version = "1.1.0-rc.1"
 dependencies = [
  "getrandom 0.4.3",
  "proptest",
